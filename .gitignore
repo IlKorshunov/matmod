@@ -1,0 +1,30 @@
+# macOS
+.DS_Store
+
+# Python
+__pycache__/
+*.py[cod]
+/.venv/
+/.pytest_cache/
+/.ruff_cache/
+/.coverage
+/htmlcov/
+
+# Local GTFS input and cache
+/data/*.zip
+!/data/sample_feed.zip
+/out/
+
+# Logs, submission archives and LaTeX intermediates
+*.log
+/team_*_gtfs_research.zip
+/report/*.aux
+/report/*.fdb_latexmk
+/report/*.fls
+/report/*.nav
+/report/*.out
+/report/*.snm
+/report/*.synctex.gz
+/report/*.toc
+/report/*.xdv
+/report/overview.pdf

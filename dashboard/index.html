@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Разбор транспортной сети · команда 3</title>
+<style>__CSS__</style>
+</head>
+<body>
+<a class="skip" href="#main">К содержанию</a>
+<div class="frame">
+<aside>
+  <div class="brand"><span class="mark" aria-hidden="true">ГТ</span><div><strong>Транспортная сеть</strong><small>Петербург · команда 3</small></div></div>
+  <nav aria-label="Разделы" id="nav">
+    <button data-view="audit" aria-current="page">Проверки фида</button>
+    <button data-view="graph">Два графа</button>
+    <button data-view="metrics">Показатели</button>
+    <button data-view="demand">Профиль спроса</button>
+  </nav>
+  <div class="sidebar-footer">
+    <p>Приморский<br>Петроградский<br>Колпинский</p>
+    <a href="../report/report.pdf">Курсовой отчёт PDF</a>
+    <a href="map.html">Карта остановок</a>
+  </div>
+</aside>
+<main id="main">
+  <section id="audit" class="view" aria-labelledby="audit-title">
+    <header><h1 id="audit-title">Что нашли в GTFS</h1><p>Разверните проверку, чтобы увидеть условие отбора, затронутые записи и решение для этого фида.</p></header>
+    <div class="panel filters">
+      <label>Вид транспорта<select id="audit-mode"></select></label>
+      <label>Маршрут<select id="audit-route"></select></label>
+      <label>Поиск проверки<input id="audit-search" type="search" placeholder="Код, название или поле"></label>
+      <label class="check"><input id="audit-only" type="checkbox"> Только с совпадениями</label>
+    </div>
+    <div class="meta"><span id="feed-version"></span><span id="audit-status" aria-live="polite"></span></div>
+    <div id="audit-list"></div>
+    <details class="panel policies"><summary>Как политика очистки меняет число рейсов</summary><p>Итоги за выбранные сутки. Суммирование по всему архиву в P3a даёт другую величину.</p><div id="policy-table"></div></details>
+  </section>
+  <section id="graph" class="view" hidden aria-labelledby="graph-title">
+    <header><h1 id="graph-title">Два графа, два вопроса</h1><p>Где транспорт едет между остановками и между какими направлениями можно пересесть пешком.</p></header>
+    <div class="two">
+      <article class="panel explain"><h2>Граф остановок</h2><p>Остановка или группа соседних одноимённых остановок — вершина. Если в рейсе за точкой A сразу следует B, есть дуга A → B. Её вес — медиана времени от выезда из A до прибытия в B.</p><p>Одинаковое нормализованное название и расстояние до 150 м соединяют записи. Если A близка к B, а B к C, то они могут стать одной точкой, даже если A и C дальше 150 м.</p></article>
+      <article class="panel explain"><h2>Граф направлений</h2><p>Вершина — номер транспорта с направлением, например А76/0. Есть дуга A → B, если с A есть где выйти, а в пределах выбранного расстояния есть где сесть на B. Высадка и посадка на той же остановке подходят при радиусе 0.</p><p>Дуга показывает возможность перехода между маршрутами. Для поездки нужно ещё проверить порядок остановок, время пешего перехода и расписание.</p></article>
+    </div>
+    <div class="panel" id="graph-sizes"></div>
+    <div class="panel">
+      <div class="filters compact">
+        <label>Граф<select id="graph-type"><option value="routes">Направления</option><option value="stops">Остановочные точки</option></select></label>
+        <label id="graph-mode-label">Вид транспорта<select id="graph-mode"></select></label>
+        <label id="graph-radius-label">Пешком до<select id="graph-radius"><option value="0">0 м</option><option value="150">150 м</option><option value="300" selected>300 м</option><option value="500">500 м</option></select></label>
+        <label>Откуда<select id="graph-vertex"></select></label>
+      </div>
+      <div id="graph-neighbors" aria-live="polite"></div>
+    </div>
+    <details class="panel"><summary>Что означают AᵀNB и (QN)ᵏ⁻¹Q</summary>
+      <p>A отмечает, где можно выйти из каждого направления, B — где можно сесть, N — какие остановки связаны пешком. В произведении AᵀNB ячейка «направление i → направление j» положительна, если нашлась хотя бы одна пара «выйти → пройти → сесть».</p>
+      <p>Q задаёт другое отношение: из точки u можно доехать до v одним плечом в правильном порядке. Для двух плеч проверяем QNQ, то есть «проехать → пройти → снова проехать». С тремя это QNQNQ. Из числа плеч вычитаем один и получаем количество пересадок. В расчёте Q порядок берётся по событиям направления, а допустимость рейсов по времени проверяется отдельно.</p><div id="transfer-table"></div>
+    </details>
+  </section>
+  <section id="metrics" class="view" hidden aria-labelledby="metrics-title">
+    <header><h1 id="metrics-title">Как читать семь показателей</h1><p>У каждого показателя свой вопрос. Выберите остановку или пару поездок, чтобы увидеть цифры из отчёта.</p></header>
+    <div id="metric-explanations" class="metric-list"></div>
+    <div class="two">
+      <div class="panel">
+        <h2>Ожидание на остановке</h2>
+        <div class="filters compact"><label>Район<select id="point-district"></select></label><label>Остановочная точка<select id="point-select"></select></label></div>
+        <p class="subtle">Будний день 16.11.2026, 07:00–10:00.</p>
+        <div id="point-values"></div>
+      </div>
+      <div class="panel">
+        <h2>Поездка с пересадкой</h2>
+        <div class="filters compact"><label>Пара<select id="pair-select"></select></label><label>Запас на стык<select id="pair-slack"><option>3</option><option selected>5</option><option>7</option></select></label></div>
+        <div id="pair-values"></div>
+      </div>
+    </div>
+  </section>
+  <section id="demand" class="view" hidden aria-labelledby="demand-title">
+    <header><h1 id="demand-title">Две модели прихода</h1><p>Сравните равномерный приход и смесь с пассажирами, которые приходят под конкретный рейс.</p></header>
+    <div class="panel">
+      <div class="filters compact">
+        <label>Вид транспорта<select id="demand-mode"></select></label>
+        <label>Направление<select id="demand-route"></select></label>
+        <label>Окно<select id="demand-window"><option value="7,10">07:00–10:00</option><option value="12,15">12:00–15:00</option><option value="16,20">16:00–20:00</option><option value="6,23">06:00–23:00</option></select></label>
+      </div>
+      <p class="subtle" id="demand-stop"></p>
+      <div class="two demand-layout">
+        <div class="controls">
+          <label>Доля приходящих под рейс <output id="planned-share-value"></output><input id="planned-share" type="range" min="0" max="100" value="70" step="5"></label>
+          <label>Среднее время до рейса <output id="planned-lead-value"></output><input id="planned-lead" type="range" min="0" max="8" value="2" step="0.5"></label>
+          <label>Разброс времени прихода σ <output id="planned-sigma-value"></output><input id="planned-sigma" type="range" min="0.2" max="3" value="0.9" step="0.1"></label>
+        </div>
+        <div><canvas id="demand-chart" role="img" aria-label="Плотность прихода и отправления в выбранном окне"></canvas><div class="chart-key"><span>Смешанный приход</span><span>Равномерный</span><span>Отправления</span></div></div>
+      </div>
+      <div id="demand-values" aria-live="polite"></div>
+      <p class="subtle" id="demand-profile-note"></p>
+    </div>
+    <details class="panel"><summary>Как считаются ожидание и 90-й процентиль</summary>
+      <p>В базовой модели каждая секунда окна имеет вес 1/(b−a). В смешанной модели к ней добавляется группа пассажиров, которые ориентируются на отправления. Для каждого отправления строим нормальную кривую с центром за выбранное число минут до него. Сумму кривых нормируем внутри окна, затем смешиваем с равномерной плотностью в доле α.</p>
+      <p>Пассажир садится на ближайший подходящий рейс после прихода. Пришедший на две минуты раньше обычно ждёт около двух минут. Опоздавший ждёт следующего отправления того же направления. M1 — среднее времени ожидания, M3 — 90-й процентиль общего распределения. В браузере интеграл приближён шагом до 5 секунд с разбиением в моменты отправлений. M2 зависит только от расписания.</p>
+      <p>Параметры модели задаёт пользователь. GTFS содержит расписание, поэтому доли пассажиров, точность прихода и фактические опоздания по нему не оцениваются.</p>
+    </details>
+  </section>
+</main>
+</div>
+<script type="application/json" id="payload">__DATA__</script>
+<script>__JS__</script>
+</body>
+</html>
