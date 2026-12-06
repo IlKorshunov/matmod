@@ -30,7 +30,7 @@ def tex(df: pd.DataFrame, name: str, spec: str | None = None, digits=2):
     head = " & ".join(str(c).translate(ESC) for c in df.columns)
     (RES / f"{name}.tex").write_text(f"\\begin{{tabular}}{{{spec or 'l' * df.shape[1]}}}\\toprule\n{head} \\\\ \\midrule\n"
                                      + "\n".join(rows) + "\n\\bottomrule\\end{tabular}\n", encoding="utf-8")
-    print(f"\n== {name}\n{df.to_string(index=False)}")
+    print(f"== таблица {name}: {len(df)} строк")
 
 
 def save(fig, name):

@@ -4,10 +4,9 @@ from __future__ import annotations
 from gtfs.analysis import net
 
 from gtfs.paths import RES
-from gtfs.experiments.config import AM
-from gtfs.experiments.output import tex
-from gtfs.experiments.schedule import sched, all_lines_table, all_points_table
-from gtfs.presentation.city_map import make_map
+from gtfs.config import AM
+from gtfs.presentation.output import tex
+from gtfs.schedule import sched, all_lines_table, all_points_table
 
 
 # ================================================================ бонусы
@@ -34,5 +33,3 @@ def task7():
     tex(gp.agg(**{"точек": ("S2", "size"), "S1, мин, медиана": ("S1, мин", "median"), "S2, медиана": ("S2", "median"),
                   "S2 < 0,8, % точек": ("S2", lambda s: 100 * (s < 0.8).mean()), "выигрыш объединения, мин": ("S1, мин", lambda s: (Pt.loc[s.index, "без объед., мин"] - s).median())}).reset_index(),
         "t7_points", "lrrrrr", digits={"S2, медиана": 3, "S1, мин, медиана": 1, "S2 < 0,8, % точек": 1, "выигрыш объединения, мин": 2})
-
-    make_map(Pt, net.stop_graph(S))

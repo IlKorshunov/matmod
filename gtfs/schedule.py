@@ -9,7 +9,7 @@ from gtfs.analysis import metrics as m
 from gtfs.analysis import net
 
 from gtfs.paths import FEED, DISTRICTS
-from gtfs.experiments.config import WD, H
+from gtfs.config import WD, H
 
 
 @lru_cache(maxsize=1)

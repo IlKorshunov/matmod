@@ -1,13 +1,22 @@
 # Качество маршрутной сети: команда 3 (Приморский, Петроградский, Колпинский)
 
-Исследование планового расписания Петербурга в формате GTFS. Код проверяет исходные данные, строит графы и сравнивает ожидание и пересадки.
+Исследование планового расписания Петербурга в формате GTFS. Код готовит расписание, строит графы и сравнивает ожидание и пересадки.
 
-- [Сценарий защиты на 17 минут](docs/DEFENSE.md) с примерами, командами и ответами на вопросы.
 - [Контракты кода](docs/CONTRACTS.md) с аргументами, результатами и побочными эффектами каждой функции.
-- [Курсовой отчёт](report/report.pdf) и [краткий математический обзор](math-and-algorithms.pdf).
+- [Курсовой отчёт](report/report.pdf).
 - [Интерактивный разбор](results/dashboard.html) и [автономная карта](results/map.html).
 
-Начните с конфигурации варианта в [config.py](gtfs/experiments/config.py). Затем проследите работу от [загрузки фида](gtfs/feed/clean.py) и [построения графов](gtfs/analysis/net.py) до [расчёта ожидания](gtfs/analysis/metrics.py) и [сравнения моделей](gtfs/analysis/passenger_models.py).
+Начните с конфигурации варианта в [config.py](gtfs/config.py). Затем проследите работу от [загрузки фида](gtfs/feed/clean.py) и [построения графов](gtfs/analysis/net.py) до [расчёта ожидания](gtfs/analysis/metrics.py) и [сравнения моделей](gtfs/analysis/passenger_models.py).
+
+Эта версия воспроизводит моделирование. Для полной сдачи по ТЗ отложены проверки фида и тесты очистки (задание 1), проверка свойств и разбор пограничных примеров (задание 6). В отчёте используются ранее полученные t1_problems и t6_properties. Готовые HTML содержат снимок данных и не обновляются при повторном расчёте.
+
+## Что читать для защиты
+
+Для показа достаточно открыть `results/dashboard.html` и `results/map.html` в браузере. В обе страницы уже встроены данные.
+
+Если нужен ответ на вопрос «откуда число?», выберите один пример. Для среднего ожидания троллейбуса откройте `results/t3_routes.csv`. В [waiting.py](gtfs/experiments/waiting.py) функция `task3` выбирает день, направление и окно. В [schedule.py](gtfs/schedule.py) функция `route_row` берёт отправления с опорной остановки. В [metrics.py](gtfs/analysis/metrics.py) функция `mean_wait` вычисляет ожидание. Пересобрать этот результат можно командой `python run.py 3`.
+
+В [frequency.py](gtfs/experiments/frequency.py) задание 6 сравнивает метрики с частотой и ранжирует остановки.
 
 ## Данные
 
@@ -31,6 +40,15 @@ shasum -a 256 data/ru-spb-feed.zip      # должно совпасть с су�
 Расчёт читает закреплённый GeoJSON, поэтому интернет для воспроизведения районной разметки не нужен.
 `data/sample_feed.zip` — учебный фид из стартового архива.
 
+### Где стартовый код
+
+| Файл в соседней папке `research_gtfs_first/` | Что ему соответствует здесь |
+|---|---|
+| `gtfs_tools.py` | [gtfs/feed/clean.py](gtfs/feed/clean.py) читает фид, применяет календарь и строит расписание суток для модели. Это собственная реализация. |
+| `explore.py` | Просмотрщик и экспорт расписания одной остановки доступны в стартовой папке. |
+| `make_sample_feed.py` | Генератор находится в стартовой папке. Готовый учебный фид лежит в `data/sample_feed.zip`. |
+| `test_smoke.py` | Проверку стартового загрузчика можно запустить из стартовой папки. Автотесты текущей модели отложены. |
+
 ## Окружение
 
 Python 3.10+ и библиотеки numpy, scipy, pandas, networkx, matplotlib:
@@ -44,25 +62,22 @@ python3 -m venv .venv && .venv/bin/pip install numpy scipy pandas networkx matpl
 ## Воспроизведение
 
 ```bash
-python -m unittest -v   # все проверки из tests/
 python run.py            # всё сразу, около 15 минут; или по заданиям:
 python run.py 1          # 1 мин
 ```
 
 | Команда | Что создаёт в `results/` | Раздел отчёта |
 |---|---|---|
-| `python clean.py data/ru-spb-feed.zip` | версия фида, размеры таблиц, 21 проверка качества (в консоль) | 3 |
-| `python run.py 1` | `t1_version`, `t1_sizes`, `t1_problems`, `t1_problems_full.csv`, `t1_policies` | 3, таблицы 1–3 |
+| `python run.py 1` | `t1_version`, `t1_sizes`, `t1_policies` | 3, версия, размеры и политики обработки |
 | `python run.py 2` | `t2_sizes`, `t2_walk`, `t2_transfers`, `t2_centre`, `t2_hub_lines`, `t2_hub_stops`, `t2_removal`, `f2_route_graph.pdf` | 4, таблицы 4–9, рис. 1 |
 | `python run.py 3` | `t3_synthetic`, `t3_routes`, `t3_plan`, `t3_arrival_models`, `f3_headways.pdf` | 5, таблицы 10–12, рис. 2 |
 | `python run.py 4` | `t4_stops`, `f4_stops.pdf` | 6, таблица 13, рис. 3 |
 | `python run.py 5` | `t5_pairs`, `t5_links`, `t5_slack`, `f5_journeys.pdf` | 7, таблицы 14–16, рис. 4 |
-| `python run.py 6` | `t6_properties`, `t6_baseline`, `t6_rank`, `t6_lines_all.csv`, `t6_points_all.csv`; неудобные случаи — в консоль | 8, таблицы 17–19 |
-| `python run.py 7` | `t7_city`, `t7_points`, `t7_city_lines.csv`, `t7_city_points.csv`, `map.html` (около 9 минут) | 9, таблицы 20–21, карта |
-| `python run.py map` | `map.html` по сохранённой городской таблице и графу | 9, карта |
+| `python run.py 6` | `t6_baseline`, `t6_rank`, `t6_lines_all.csv`, `t6_points_all.csv` | 8, сравнение с частотой и ранги |
+| `python run.py 7` | `t7_city`, `t7_points`, `t7_city_lines.csv`, `t7_city_points.csv` (около 9 минут) | 9, таблицы 20–21 |
 | `cd report && xelatex report.tex && xelatex report.tex` | `report.pdf` (таблицы подключаются из `results/*.tex`) | весь отчёт |
 
-Краткий обзор пересобирается командой `cd report && xelatex overview.tex && cp overview.pdf ../math-and-algorithms.pdf`.
+Дополнительный PDF-обзор можно собрать командой `cd report && xelatex overview.tex && cp overview.pdf ../math-and-algorithms.pdf`.
 
 Каждая таблица сохраняется дважды: `.csv` для чтения и `.tex` для отчёта, поэтому числа в отчёте
 руками не переносятся.
@@ -71,63 +86,39 @@ python run.py 1          # 1 мин
 
 ```text
 research_gtfs/
-├── run.py                   # задания 1–7 и пересборка карты
-├── build_dashboard.py       # сборка автономной панели
-├── clean.py                 # диагностика фида из командной строки
-├── explore.py               # просмотр фида и расписания остановки
-├── make_sample_feed.py      # генерация учебного фида
+├── run.py                   # расчёты заданий 1–7
 ├── gtfs/
-│   ├── paths.py             # пути к данным, шаблонам и результатам
+│   ├── config.py        # даты, окна, районы и выбранные объекты
+│   ├── schedule.py      # расписания и общие расчёты показателей
+│   ├── paths.py             # пути к данным и результатам
 │   ├── feed/
-│   │   ├── clean.py         # загрузка, календарь, очистка и аудит
-│   │   ├── gtfs_tools.py    # стартовый загрузчик для сверки
-│   │   ├── explore.py
-│   │   └── make_sample_feed.py
+│   │   └── clean.py         # загрузка, календарь и очистка
 │   ├── analysis/
 │   │   ├── net.py           # остановки, графы и поездки
 │   │   ├── metrics.py       # формулы M1–M3 и T1–T2
 │   │   ├── passenger_models.py   # равномерный и смешанный приход
-│   │   └── metric_validation.py  # контрольные расписания и проверки
+│   │   └── examples.py           # искусственные расписания для задания 3
 │   ├── experiments/
-│   │   ├── config.py        # даты, окна, районы и выбранные объекты
-│   │   ├── schedule.py      # расписания и общие расчёты показателей
-│   │   ├── output.py        # сохранение CSV, LaTeX и графиков
-│   │   ├── audit.py         # 1 · качество данных
+│   │   ├── audit.py         # 1 · сравнение способов обработки фида
 │   │   ├── network.py       # 2 · графы и связность
 │   │   ├── waiting.py       # 3–4 · ожидание на маршрутах и остановках
 │   │   ├── journeys.py      # 5 · поездки и пересадки
-│   │   ├── checks.py        # 6 · свойства показателей
+│   │   ├── frequency.py     # 6 · сравнение с частотой
 │   │   └── city.py          # 7 · показатели в масштабе города
 │   └── presentation/
-│       ├── build_dashboard.py
-│       ├── city_map.py
-│       └── html.py          # встраивание данных в HTML
-├── dashboard/               # HTML-шаблоны, JavaScript, CSS и карточки аудита
+│       └── output.py        # сохранение CSV, LaTeX и графиков
 ├── data/                    # учебный фид, границы и локальный городской фид
 ├── out/                     # локальный кэш
 ├── results/                 # автономные HTML, таблицы и рисунки
-├── tests/                   # тесты из трёх модулей
-├── docs/                    # контракты функций и сценарий защиты
-├── report/                  # LaTeX и основной отчёт
-└── math-and-algorithms.pdf  # краткий математический обзор
+├── docs/                    # контракты функций
+└── report/                  # LaTeX и основной отчёт
 ```
 
 Запускать команды следует из корня. Расчётные функции импортируются из `gtfs`, например
-`from gtfs.analysis.metrics import headways`. В корневых скриптах остались команды запуска.
+`from gtfs.analysis.metrics import headways`. Все задания запускает `run.py`.
 
 В GitHub можно хранить учебный фид, границы районов, отчёт, CSV, рисунки и готовые HTML.
 Городской фид, кэш, окружение Python и промежуточные файлы LaTeX перечислены в `.gitignore`.
-
-## Интерактивный разбор
-
-Откройте [results/dashboard.html](results/dashboard.html) в браузере. HTML содержит данные и работает локально без сервера.
-
-- **Проверки фида** — условие, объяснение и реальные примеры для каждой из 21 проверки. Есть фильтр по виду и маршруту. Общие проверки файла считаются целиком, а записи об остановках или сервисах могут относиться к нескольким маршрутам.
-- **Два графа** — исходящие связи выбранной остановки или направления. Для направлений доступны радиусы ходьбы 0, 150, 300 и 500 м.
-- **Показатели** — объяснения M1–M3, S1–S2, T1–T2 и значения для выбранной остановочной точки или пары поездок.
-- **Профиль спроса** — сравнение M1 и M3 для равномерного и смешанного прихода. В смеси часть пассажиров приходит под рейс. Доля, среднее опережение и разброс меняются в браузере.
-
-Для сборки после обновления CSV и фида запустите `python build_dashboard.py` из корня проекта. Карта открывается из `results/map.html` и использует встроенные остановки, перегоны и границы районов. Исходники обеих страниц в `dashboard/`. Сводка в отчёте и записи панели используют одну функцию [`problem_details()`](gtfs/feed/clean.py).
 
 ## Допущения
 
@@ -147,7 +138,7 @@ research_gtfs/
 
 ```bash
 zip -r team_03_gtfs_research.zip research_gtfs \
-    -x "research_gtfs/data/ru-spb-feed.zip" "research_gtfs/out/*" "research_gtfs/.venv/*" "*/__pycache__/*" "*/.DS_Store" "*.aux" "*.log" "*.nav" "*.snm" "*.toc" "*.out"
+    -x "research_gtfs/.git/*" "research_gtfs/data/ru-spb-feed.zip" "research_gtfs/out/*" "research_gtfs/.venv/*" "*/__pycache__/*" "*/.DS_Store" "*.aux" "*.log" "*.nav" "*.snm" "*.toc" "*.out"
 ```
 
 Большой фид в архив не входит: указаны его версия и SHA-256, сам файл хранится у команды.

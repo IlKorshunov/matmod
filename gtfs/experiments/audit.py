@@ -1,4 +1,4 @@
-"""Задание 1. Аудит фида и сравнение политик очистки."""
+"""Задание 1. Версия фида и сравнение политик очистки."""
 from __future__ import annotations
 
 import datetime as dt
@@ -7,30 +7,13 @@ import pandas as pd
 from gtfs.feed import clean
 from gtfs.analysis import metrics as m
 
-from gtfs.paths import FEED, RES
-from gtfs.experiments.config import WD, AM
-from gtfs.experiments.output import tex
-from gtfs.experiments.schedule import raw_feed
+from gtfs.paths import FEED
+from gtfs.config import WD, AM
+from gtfs.presentation.output import tex
+from gtfs.schedule import raw_feed
 
 
 # ================================================================ задание 1
-NOTES = {  # код: (как обнаружена, гипотеза о причине, решение)
-    "P1": ("сравнение start_date и end_date", "поле end_date не заполняется при выгрузке (константа 30.12.2019)", "исправить: end_date игнорируется"),
-    "P2": ("даты calendar_dates против start_date сервиса", "общий справочник праздников с 2010 г. приписан каждому сервису", "оставить: лишние строки не мешают"),
-    "P3": ("доля рейсов, стартующих в «своём» окне; отношение фактического интервала к headway_secs", "frequencies хранит плановый интервал периода суток, а не шаблон рейса", "исправить: не размножать, использовать как план"),
-    "P4": ("trip_id без строк stop_times", "«обратное» направление кольцевых маршрутов создано формально", "отбросить"),
-    "P5": ("совпадение маршрута, направления, сервиса и подписи по крайним остановкам и временам", "повтор при выгрузке или сдвоенный выпуск", "отбросить лишние копии"),
-    "P7": ("секунды в departure_time равны нулю", "расписание составляется с точностью до минуты", "оставить; учесть как шум ±30 с"),
-    "P7b": ("arrival_time < departure_time на первой остановке", "в прибытии записан конец предыдущего рейса (отстой)", "оставить: с первой остановки берём отправление"),
-    "P7c": ("длина перегона по shape_dist_traveled / время", "минимальный шаг времени 1 мин на длинном перегоне", "оставить; вес ребра графа — медиана"),
-    "P8": ("число значений direction_id у маршрута", "кольцевые и односторонние маршруты", "оставить; направление — вершина графа"),
-    "P9": ("strip и upper меняют название", "ручной ввод названий, отдельные stop_id по видам транспорта", "исправить: нормализация и объединение в точки"),
-    "P10": ("route_type против transport_type", "вид транспорта хранится в нестандартном поле", "исправить: читать transport_type"),
-    "P10a": ("повторы route_short_name", "нумерация автобусов, троллейбусов и трамваев независима", "исправить: ключ — route_id, имя — вид + номер"),
-    "P11": ("символ «Ð» в названии перевозчика", "UTF-8 прочитан как Latin-1 и сохранён повторно", "оставить: в расчётах не участвует"),
-}
-
-
 def task1():
     raw = raw_feed()
     v = clean.version(FEED)
@@ -38,15 +21,6 @@ def task1():
     v["получен"] = "2026-11-16"
     tex(pd.DataFrame({"параметр": list(v), "значение": [str(x) for x in v.values()]}), "t1_version", "lp{11.5cm}")
     tex(pd.DataFrame({"таблица": [k for k in clean.TABLES if k in raw], "строк": [len(raw[k]) for k in clean.TABLES if k in raw]}), "t1_sizes", "lr")
-    p = clean.problems(raw)
-    p.to_csv(RES / "t1_problems_full.csv", index=False)
-    main = p[p.код.isin(NOTES)].copy()
-    for i, col in enumerate(["как обнаружена", "гипотеза о причине", "решение"]):
-        main[col] = main.код.map(lambda c: NOTES[c][i])
-    main["затронуто"] = main.затронуто.astype(str) + " " + main.единицы
-    tex(main[["код", "проблема", "как обнаружена", "затронуто", "гипотеза о причине", "решение"]], "t1_problems",
-        "lp{3.0cm}p{3.1cm}p{2.3cm}p{3.3cm}p{2.8cm}")
-
     # сравнение политик: календарь (3 варианта) x frequencies (план / размножение) x дубли
     t_all, line = clean.trip_table(raw), "Тб22/0"
     rows = []

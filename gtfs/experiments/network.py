@@ -10,9 +10,9 @@ from scipy.sparse.csgraph import dijkstra, shortest_path
 from gtfs.analysis import net
 
 from gtfs.paths import RES
-from gtfs.experiments.config import DISTRICT_NAMES
-from gtfs.experiments.output import INK, BLUE, ORANGE, AQUA, plt, tex, save
-from gtfs.experiments.schedule import sched, point, own_lines
+from gtfs.config import DISTRICT_NAMES
+from gtfs.presentation.output import INK, BLUE, ORANGE, AQUA, plt, tex, save
+from gtfs.schedule import sched, point, own_lines
 
 
 # ================================================================ задание 2

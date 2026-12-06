@@ -1,14 +1,8 @@
-"""Задание 1. Загрузка фида, перезапускаемые проверки качества и очистка отдельным шагом.
-    python clean.py data/ru-spb-feed.zip        # версия фида, размеры таблиц, таблица проблем
-
-Исходный архив не редактируется: load() читает его как есть, problems() считает затронутые
-записи, clean() строит расписание одних суток обслуживания по явно выбранной политике.
-"""
+"""Загрузка GTFS и построение расписания на выбранную дату."""
 from __future__ import annotations
 
 import datetime as dt
 import hashlib
-import sys
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -49,10 +43,7 @@ def prepare(raw: dict) -> dict:
     st = raw["stop_times"]
     if "seq" not in st:                                            # повторный вызов (уже разобранная таблица) только пересортирует
         st["seq"], st["arr"], st["dep"] = st.stop_sequence.astype(int), secs(st.arrival_time), secs(st.departure_time)
-        if "shape_dist_traveled" in st:
-            st["km"] = pd.to_numeric(st.shape_dist_traveled, errors="coerce")
-        raw["file_order_ok"] = bool((st.trip_id.ne(st.trip_id.shift()) | (st.seq.diff() > 0)).all()) 
-    keep = [c for c in ["trip_id", "stop_id", "seq", "arr", "dep", "km"] if c in st]
+    keep = [c for c in ["trip_id", "stop_id", "seq", "arr", "dep"] if c in st]
     raw["stop_times"] = st[keep].sort_values(["trip_id", "seq"], kind="stable", ignore_index=True)   # строковые копии не храним: память
     return raw
 
@@ -151,104 +142,3 @@ def expanded_starts(t: pd.DataFrame) -> np.ndarray:
     """Времена начала рейсов, если понимать frequencies.txt буквально (рейс — шаблон, повторяется с headway)."""
     f = t.dropna(subset=["plan"])
     return np.concatenate([t.t0[t.plan.isna()].values, *_frequency_starts(f)])
-
-
-# ---------------------------------------------------------------- проверки качества
-def problem_details(raw):
-    """Проверки фида и затронутые записи. Ключ указывает, как связать их с маршрутом."""
-    cal, trips, routes, stops, st = (raw[k] for k in ["calendar", "trips", "routes", "stops", "stop_times"])
-    t = trip_table(raw).reset_index()
-    if "direction_id" not in t:
-        t["direction_id"] = "0"
-
-    def finding(code, name, unit, key, rows):
-        count = rows["count"].sum() if "count" in rows else len(rows)
-        return {"код": code, "проблема": name, "затронуто": int(count), "единицы": unit}, key, rows
-
-    failed = cal.loc[cal.end_date < cal.start_date, ["service_id", "start_date", "end_date"]]
-    yield finding("P1", "Дата окончания раньше даты начала", f"сервисов из {len(cal)}", "service_id", failed)
-    if "calendar_dates" in raw:
-        cd = raw["calendar_dates"]
-        start = cd.service_id.map(cal.set_index("service_id").start_date)
-        mask = cd.date < start
-        rows = cd.loc[mask].assign(start_date=start[mask])
-        yield finding("P2", "Исключение в календаре до начала сервиса", f"строк из {len(cd)}", "service_id", rows)
-
-    f = t.dropna(subset=["plan"])
-    freq = f[["trip_id", "t0", "f0", "f1", "plan"]]
-    inside = freq.loc[(f.t0 >= f.f0) & (f.t0 < f.f1)]
-    yield finding("P3", "Явный рейс стартует в окне frequencies", f"рейсов из {len(f)} с frequencies", "trip_id", inside)
-    multiplicity = [len(starts) for starts in _frequency_starts(f)]
-    expanded = pd.concat([freq.assign(count=multiplicity), t.loc[t.plan.isna(), ["trip_id", "t0"]].assign(count=1)],
-                         ignore_index=True)
-    yield finding("P3a", "Число рейсов при буквальном размножении", f"рейсов вместо {len(t)}", "trip_id", expanded)
-    missing = trips.loc[~trips.trip_id.isin(t.trip_id), ["trip_id", "service_id"]]
-    yield finding("P4", "У рейса отсутствуют времена на остановках", f"рейсов из {len(trips)}", "trip_id", missing)
-    duplicates = t.loc[t.duplicated(DUP_KEY + ["service_id"]), ["trip_id", "service_id", "s0", "s1", "t0", "t1", "n", "chk"]]
-    yield finding("P5", "Совпадение подписи рейса в одном сервисе", "лишних рейсов", "trip_id", duplicates)
-
-    same = st.trip_id.eq(st.trip_id.shift())
-    run = (st.arr - st.dep.shift()).where(same)
-    cols = ["trip_id", "stop_id", "seq", "arr", "dep"]
-
-    def legs(mask):
-        return st.loc[mask, cols].assign(prev_stop_id=st.stop_id.shift()[mask], prev_dep=st.dep.shift()[mask], run_sec=run[mask])
-
-    yield finding("P6", "Отрицательное время на перегоне", "перегонов", "trip_id", legs(run < 0))
-    file_order = pd.DataFrame({"file": ["stop_times.txt"] * int(not raw["file_order_ok"])})
-    yield finding("P6a", "Порядок строк внутри блоков рейса", "признак 0/1", None, file_order)
-    yield finding("P7", "Отправление указано с точностью до минуты", f"строк из {len(st)}", "trip_id", st.loc[st.dep % 60 == 0, cols])
-    yield finding("P7a", "Перегон дольше 30 минут", "перегонов", "trip_id", legs(run > 1800))
-    dwell = st.dep - st.arr
-    yield finding("P7b", "На первой остановке прибытие раньше отправления", "рейсов", "trip_id",
-                  st.assign(dwell_sec=dwell).loc[(dwell > 0) & ~same, [*cols, "dwell_sec"]])
-    yield finding("P7d", "Стоянка дольше 10 минут после первой остановки", "строк", "trip_id",
-                  st.assign(dwell_sec=dwell).loc[(dwell > 600) & same, [*cols, "dwell_sec"]])
-    if "km" in st:
-        distance = st.km.diff().where(same)
-        speed = distance / (run / 3600)
-        mask = speed > 90
-        yield finding("P7c", "Расчётная скорость на перегоне выше 90 км/ч", "перегонов", "trip_id",
-                      legs(mask).assign(distance_km=distance[mask], speed_kmh=speed[mask].astype(object).replace(np.inf, "∞")))
-
-    nd = t.groupby("route_id").direction_id.nunique()
-    yield finding("P8", "В фиде есть только одно направление маршрута", f"маршрутов из {len(nd)}", "route_id",
-                  nd[nd == 1].rename("directions").reset_index())
-    names = stops.set_index("stop_id").stop_name.str.strip()
-    ends = t.drop_duplicates(["route_id", "direction_id"]).assign(a=lambda d: d.s0.map(names), b=lambda d: d.s1.map(names))
-    e = ends.pivot(index="route_id", columns="direction_id", values=["a", "b"]).dropna()
-    if {("b", "0"), ("a", "1")} <= set(e.columns):
-        compare = pd.DataFrame({"end_0": e[("b", "0")], "start_1": e[("a", "1")]})
-        yield finding("P8a", "Разные названия конечной 0 и начальной 1", f"маршрутов из {len(e)}", "route_id",
-                      compare.loc[compare.end_0 != compare.start_1].reset_index())
-    name = stops.stop_name
-    mask = (name != name.str.strip()) | (name != name.str.upper())
-    yield finding("P9", "Регистр или пробелы по краям названия", f"остановок из {len(stops)}", "stop_id",
-                  stops.loc[mask, ["stop_id", "stop_name"]].assign(normalized=name[mask].str.strip().str.upper()))
-    coincident = stops.loc[stops.duplicated(["stop_lat", "stop_lon"]), ["stop_id", "stop_name", "stop_lat", "stop_lon"]]
-    yield finding("P9a", "Дополнительные stop_id в тех же координатах", "остановок", "stop_id", coincident)
-    if "transport_type" in routes:
-        mask = (routes.transport_type == "trolley") & (routes.route_type == "3")
-        yield finding("P10", "Троллейбус обозначен автобусом в route_type", "маршрутов", "route_id",
-                      routes.loc[mask, ["route_id", "route_short_name", "route_type", "transport_type"]])
-    repeated = routes.loc[routes.route_short_name.duplicated(keep=False), ["route_id", "route_short_name", "route_type"]]
-    yield finding("P10a", "Отображаемый номер встречается у нескольких маршрутов", f"маршрутов из {len(routes)}", "route_id", repeated)
-    agency = raw.get("agency", pd.DataFrame(columns=["agency_id", "agency_name"]))
-    yield finding("P11", "Признак сбитой кодировки в имени перевозчика", "строк agency.txt", None,
-                  agency.loc[agency.agency_name.str.contains("Ð", na=False), ["agency_name"]])
-    yield finding("P12", "На конечной указано прибытие в 24:00 или позже", "рейсов", "trip_id",
-                  t.loc[t.t1 >= 86400, ["trip_id", "s1", "t0", "t1"]])
-
-
-def problems(raw) -> pd.DataFrame:
-    """Сводка проверок, используемая в отчёте и интерактивной панели."""
-    return pd.DataFrame(summary for summary, _, _ in problem_details(raw))
-
-
-def main():
-    feed = sys.argv[1] if len(sys.argv) > 1 else "data/ru-spb-feed.zip"
-    for k, v in version(feed).items():
-        print(f"{k}: {v}")
-    raw = load(feed)
-    print({k: len(v) for k, v in raw.items() if isinstance(v, pd.DataFrame)})
-    print(problems(raw).to_string(index=False))

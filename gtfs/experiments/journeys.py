@@ -7,9 +7,9 @@ from gtfs.analysis import metrics as m
 from gtfs.analysis import net
 
 from gtfs.paths import RES
-from gtfs.experiments.config import H, AM, JCAP
-from gtfs.experiments.output import INK, BLUE, ORANGE, plt, tex, save
-from gtfs.experiments.schedule import sched, point, ids
+from gtfs.config import H, AM, JCAP
+from gtfs.presentation.output import INK, BLUE, ORANGE, plt, tex, save
+from gtfs.schedule import sched, point, ids
 
 
 # ================================================================ задание 5
@@ -28,13 +28,7 @@ SLACKS = [180, 300, 420]
 def short(name):
     if name.startswith("МЕТАЛЛОСТРОЙ, "):
         return "Металлострой, Центральная ул."
-    return name.replace("СТ. МЕТРО ", "м. ").title().replace('"', "").replace("М. ", "м. ").replace("Технологический Институт", "Технологический ин-т")
-
-
-def pair_options(S, C, walk, pa, pb, slack):
-    A, B = ids(S, point(S, C, *pa)), ids(S, point(S, C, *pb))
-    d = net.direct(S, A, B)
-    return A, B, d, net.one_transfer(S, A, B, slack, walk, skip_lines=set(d.line))
+    return name.replace("СТ. МЕТРО ", "м. ").title().replace('"', "").replace("М. ", "м. ")
 
 
 def better_share(d, j, a, b, step=30.0):
@@ -58,9 +52,12 @@ def task5():
     line_stops = line_stops.join(limits, on="line")
     for pa, pb in PAIRS:
         label = f"{short(pa[1])} → {short(pb[1])}"
+        A, B = ids(S, point(S, C, *pa)), ids(S, point(S, C, *pb))
+        d = net.direct(S, A, B)
+        direct_lines = set(d.line)
+        ej_d = m.mean_time(d.dep, d.arr, a, b, JCAP) / 60 if len(d) else np.nan
         for slack in sorted(SLACKS, key=lambda x: x != 300):             # сначала 5 мин: по нему фиксируется главная связка
-            A, B, d, j = pair_options(S, C, walk, pa, pb, slack)
-            ej_d = m.mean_time(d.dep, d.arr, a, b, JCAP) / 60 if len(d) else np.nan
+            j = net.one_transfer(S, A, B, slack, walk, skip_lines=direct_lines)
             ej_t = m.mean_time(j.dep, j.arr, a, b, JCAP) / 60
             best = m.mean_time(np.r_[d.dep, j.dep], np.r_[d.arr, j.arr], a, b, JCAP) / 60
             # главный вариант пересадки (самая частая связка маршрутов и остановок) и его согласованность
@@ -73,21 +70,21 @@ def task5():
                 print(f"{label}: допустимых пар направлений по графу {edges}")
                 _, seg, k = m.saw(j.dep.values, j.arr.values, a, b)
                 used = j.iloc[k[k >= 0]].assign(share=seg[k >= 0])
-                l1, l2 = used.groupby(["line", "line2"]).share.sum().idxmax()
+                shares = used.groupby(["line", "line2"]).share.sum()
+                l1, l2 = shares.idxmax()
                 via, v = used[(used.line == l1) & (used.line2 == l2)].groupby(["via", "v"]).share.sum().idxmax()
-                main_share = used.groupby(["line", "line2"]).share.sum().max() / used.share.sum()
-                n_links = used.groupby(["line", "line2"]).ngroups
-            else:
-                l1, l2, via, v = keep[label][:4]
-            leg1, leg2 = net.direct(S, A, {via}), net.direct(S, {v}, B)
-            leg1, leg2 = leg1[leg1.line == l1], leg2[leg2.line == l2]
-            gap = float(walk[(walk.u == via) & (walk.v == v)].w.iloc[0]) + slack
+                main_share = shares.max() / used.share.sum()
+                n_links = len(shares)
+                leg1, leg2 = net.direct(S, A, {via}), net.direct(S, {v}, B)
+                leg1, leg2 = leg1[leg1.line == l1], leg2[leg2.line == l2]
+                walking_time = float(walk[(walk.u == via) & (walk.v == v)].w.iloc[0])
+            gap = walking_time + slack
             sigma = m.sync_index(leg1.dep, leg1.arr, leg2.dep, leg2.arr, gap, a, b)
             sens.append({"пара": label, "запас, мин": slack // 60, "EJ с пересадкой, мин": ej_t, "EJ лучшего из двух, мин": best,
                          "пересадка быстрее, % времени": 100 * better_share(d, j, a, b) if len(d) else np.nan,
                          "ожидание на пересадке, мин": m.mean_over_passengers(j.dep, j.arr, j.wait, a, b) / 60, "σ главной связки": sigma})
             if slack == 300:
-                keep[label] = (l1, l2, via, v, d, j)
+                keep[label] = (d, j)
                 fin, _ = m.connect(leg1.dep, leg1.arr, leg2.dep, leg2.arr, gap)
                 ride1 = m.mean_over_passengers(leg1.dep, fin, leg1.arr.values - leg1.dep.values, a, b)
                 ride2 = (leg2.arr - leg2.dep)[(leg2.dep >= a + ride1 + gap) & (leg2.dep < b + ride1 + gap)].mean()
@@ -109,7 +106,7 @@ def task5():
     fig, axes = plt.subplots(1, 2, figsize=(7.2, 2.6))
     hours = np.arange(6, 23)
     for ax, label in zip(axes, [list(keep)[i] for i in JOURNEY_EXAMPLES]):
-        d, j = keep[label][4], keep[label][5]
+        d, j = keep[label]
         t = np.arange(6 * H, 23 * H, 60.0)
         dep, arr, _ = m.pareto(j.dep, j.arr)
         ax.plot(t / H, (np.r_[arr, np.nan][np.searchsorted(dep, t)] - t) / 60, color="#b9b8b2", lw=0.5, zorder=1)

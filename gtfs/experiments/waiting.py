@@ -5,24 +5,24 @@ import numpy as np
 import pandas as pd
 from gtfs.analysis import metrics as m
 from gtfs.analysis import net
-from gtfs.analysis import metric_validation as validation
+from gtfs.analysis import examples
 from gtfs.analysis.passenger_models import compare_arrivals
 
-from gtfs.experiments.config import WD, WE, H, AM, WINDOWS, ROUTES, HEADWAY_EXAMPLES, STOPS
-from gtfs.experiments.output import INK, BLUE, ORANGE, plt, tex, save
-from gtfs.experiments.schedule import sched, point, ids, ref_stops, route_row
+from gtfs.config import WD, WE, H, AM, WINDOWS, ROUTES, HEADWAY_EXAMPLES, STOPS
+from gtfs.presentation.output import INK, BLUE, ORANGE, plt, tex, save
+from gtfs.schedule import sched, point, ids, ref_stops, route_row
 
 
 # ================================================================ задание 3
 def synthetic_table():
     rows = []
-    for name, t, want in validation.ROUTE_CASES:
-        got = validation.route_values(t)
+    for name, t, want in examples.ROUTE_CASES:
+        got = examples.route_values(t)
         rows.append({"объект": "маршрут", "расписание": name, "ожидали (EW; η; W90)": fmt(want), "получили": fmt(got)})
-    for name, shift, want in validation.STOP_CASES:
-        rows.append({"объект": "остановка", "расписание": "два маршрута по 10 мин, " + name, "ожидали (EW; η; W90)": fmt(want), "получили": fmt(validation.stop_values(shift))})
-    for slack, want in validation.TRANSFER_CASES:
-        rows.append({"объект": "пересадка", "расписание": f"оба по 10 мин, стык через 5 мин, запас {slack} мин (EJ; ожидание; σ)", "ожидали (EW; η; W90)": fmt(want), "получили": fmt(validation.transfer_values(slack))})
+    for name, shift, want in examples.STOP_CASES:
+        rows.append({"объект": "остановка", "расписание": "два маршрута по 10 мин, " + name, "ожидали (EW; η; W90)": fmt(want), "получили": fmt(examples.stop_values(shift))})
+    for slack, want in examples.TRANSFER_CASES:
+        rows.append({"объект": "пересадка", "расписание": f"оба по 10 мин, стык через 5 мин, запас {slack} мин (EJ; ожидание; σ)", "ожидали (EW; η; W90)": fmt(want), "получили": fmt(examples.transfer_values(slack))})
     tex(pd.DataFrame(rows), "t3_synthetic", "lp{7.6cm}ll")
 
 
