@@ -23,24 +23,24 @@ def gaussian_mass(left, right, centres, sigma):
     return np.where(lo >= 0, ndtr(-lo) - ndtr(-hi), ndtr(hi) - ndtr(lo)) # ndtr -  функция распределения стандартного нормального закона; вероятность попадания в интервал
 
 
-def compare_arrivals(times, a, b, share=DEFAULT_SHARE, lead=DEFAULT_LEAD, sigma=DEFAULT_SIGMA, cap=metrics.CAP) -> ArrivalComparison:
+def compare_arrivals(times, window_start, window_end, share=DEFAULT_SHARE, lead=DEFAULT_LEAD, sigma=DEFAULT_SIGMA, cap=metrics.CAP) -> ArrivalComparison:
     times = np.sort(times)
-    if not np.isfinite([a, b, share, lead, sigma, cap]).all() or not np.isfinite(times).all():
+    if not np.isfinite([window_start, window_end, share, lead, sigma, cap]).all() or not np.isfinite(times).all():
         raise ValueError("Времена и параметры модели должны быть конечными")
-    if a >= b or not 0 <= share <= 1 or lead < 0 or sigma <= 0 or cap <= 0:
-        raise ValueError("Нужны a < b, 0 ≤ доля ≤ 1, опережение ≥ 0, разброс и потолок > 0")
+    if window_start >= window_end or not 0 <= share <= 1 or lead < 0 or sigma <= 0 or cap <= 0:
+        raise ValueError("Нужны window_start < window_end, 0 ≤ доля ≤ 1, опережение ≥ 0, разброс и потолок > 0")
 
-    uniform_mean = metrics.mean_wait(times, a, b, cap)
-    uniform_w90 = metrics.wait_quantile(times, a, b, cap=cap)
-    eta = metrics.efficiency(times, a, b)
+    uniform_mean = metrics.mean_wait(times, window_start, window_end, cap)
+    uniform_w90 = metrics.wait_quantile(times, window_start, window_end, cap=cap)
+    eta = metrics.efficiency(times, window_start, window_end)
 
     centres = times - lead
-    centres = centres[(centres >= a - 9 * sigma) & (centres <= b + 9 * sigma)]
-    total = gaussian_mass([a], [b], centres, sigma).sum()
+    centres = centres[(centres >= window_start - 9 * sigma) & (centres <= window_end + 9 * sigma)]
+    total = gaussian_mass([window_start], [window_end], centres, sigma).sum()
     if total < 1e-12:
         return ArrivalComparison(uniform_mean, uniform_w90, None, uniform_mean, uniform_w90, eta)
 
-    cuts = np.unique(np.r_[a, times[(times > a) & (times < b)], b])
+    cuts = np.unique(np.r_[window_start, times[(times > window_start) & (times < window_end)], window_end])
     left, right = cuts[:-1], cuts[1:]
     departures = np.r_[times, np.inf][np.searchsorted(times, right)]
     ramp = np.clip(departures - cap, left, right)
@@ -65,7 +65,7 @@ def compare_arrivals(times, a, b, share=DEFAULT_SHARE, lead=DEFAULT_LEAD, sigma=
     for _ in range(32):
         candidate = (low + high) / 2
         within = np.clip(departures - candidate, left, right)
-        mass_uniform = (right - within).sum() / (b - a)
+        mass_uniform = (right - within).sum() / (window_end - window_start)
         mass_planned = gaussian_mass(within, right, centres, sigma).sum() / total
         if (1 - share) * mass_uniform + share * mass_planned >= 0.9:
             high = candidate

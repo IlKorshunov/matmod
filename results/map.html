@@ -61,7 +61,7 @@ const ramps = {
   s1: ["#76b9dc","#3d92c6","#216cac","#235186","#152c61"],
   s2: ["#203155","#315f86","#267888","#249486","#74b89d"],
 };
-const view = {x:0,y:0,scale:1,width:0,height:0};
+const view = {centerX:0,centerY:0,scale:1,width:0,height:0};
 let visible = [];
 let selected = null;
 let pointer = null;
@@ -75,17 +75,17 @@ const boundaries = data.geo.features.map(feature => {
 });
 for (const {name} of boundaries) district.add(new Option(name,name));
 
-function screen([x,y]) {
-  return [view.width / 2 + (x - view.x) * view.scale, view.height / 2 + (y - view.y) * view.scale];
+function screen([worldX,worldY]) {
+  return [view.width / 2 + (worldX - view.centerX) * view.scale, view.height / 2 + (worldY - view.centerY) * view.scale];
 }
 
 function fit() {
   const subset = district.value ? data.points.filter(row => row[8] === district.value) : data.points;
   const points = subset.map(row => coords.get(row[0]));
-  const xs = points.map(p => p[0]), ys = points.map(p => p[1]);
+  const xs = points.map(point => point[0]), ys = points.map(point => point[1]);
   const left = Math.min(...xs), right = Math.max(...xs), top = Math.min(...ys), bottom = Math.max(...ys);
-  view.x = (left + right) / 2;
-  view.y = (top + bottom) / 2;
+  view.centerX = (left + right) / 2;
+  view.centerY = (top + bottom) / 2;
   view.scale = Math.min(view.width / Math.max(right - left, .01), view.height / Math.max(bottom - top, .01)) * .88;
   draw();
 }
@@ -106,10 +106,10 @@ function draw() {
     context.beginPath();
     for (const polygon of boundary.paths) {
       for (const ring of polygon) {
-        for (const [i, point] of ring.entries()) {
-          const [x,y] = screen(point);
-          if (i === 0) context.moveTo(x,y);
-          else context.lineTo(x,y);
+        for (const [pointIndex, point] of ring.entries()) {
+          const [screenX,screenY] = screen(point);
+          if (pointIndex === 0) context.moveTo(screenX,screenY);
+          else context.lineTo(screenX,screenY);
         }
         context.closePath();
       }
@@ -123,8 +123,8 @@ function draw() {
   context.beginPath();
   context.strokeStyle = "#a6bcc4";
   context.lineWidth = .75;
-  for (const [a,b] of data.edges) {
-    const [x0,y0] = screen(coords.get(a)), [x1,y1] = screen(coords.get(b));
+  for (const [originId,destinationId] of data.edges) {
+    const [x0,y0] = screen(coords.get(originId)), [x1,y1] = screen(coords.get(destinationId));
     context.moveTo(x0,y0);
     context.lineTo(x1,y1);
   }
@@ -132,19 +132,19 @@ function draw() {
 
   const mode = modes[metric.value];
   for (const row of visible) {
-    const [x,y] = screen(coords.get(row[0]));
+    const [screenX,screenY] = screen(coords.get(row[0]));
     const bin = mode.cuts.filter(cut => row[mode.key] >= cut).length;
     context.beginPath();
     context.fillStyle = ramps[metric.value][bin];
-    context.arc(x,y,1.6 + Math.sqrt(row[6]) * .28,0,2 * Math.PI);
+    context.arc(screenX,screenY,1.6 + Math.sqrt(row[6]) * .28,0,2 * Math.PI);
     context.fill();
   }
   if (selected) {
-    const [x,y] = screen(coords.get(selected[0]));
+    const [screenX,screenY] = screen(coords.get(selected[0]));
     context.strokeStyle = "#fafafa";
     context.lineWidth = 4;
     context.beginPath();
-    context.arc(x,y,8,0,2 * Math.PI);
+    context.arc(screenX,screenY,8,0,2 * Math.PI);
     context.stroke();
     context.strokeStyle = "#163855";
     context.lineWidth = 2;
@@ -168,9 +168,9 @@ function update() {
   const title = document.createElement("strong");
   title.textContent = mode.title;
   legend.replaceChildren(title);
-  for (const [i,label] of mode.labels.entries()) {
+  for (const [colorIndex,label] of mode.labels.entries()) {
     const group = document.createElement("span"), dot = document.createElement("i");
-    dot.style.background = ramps[metric.value][i];
+    dot.style.background = ramps[metric.value][colorIndex];
     group.append(dot,label);
     legend.append(group);
   }
@@ -181,19 +181,19 @@ function display(value, unit="") {
   return value === null ? "—" : number.format(value) + unit;
 }
 
-function zoom(factor, x=view.width/2, y=view.height/2) {
+function zoom(factor, screenX=view.width/2, screenY=view.height/2) {
   const scale = Math.max(180, Math.min(500000, view.scale * factor));
-  view.x += (x - view.width/2) * (1/view.scale - 1/scale);
-  view.y += (y - view.height/2) * (1/view.scale - 1/scale);
+  view.centerX += (screenX - view.width/2) * (1/view.scale - 1/scale);
+  view.centerY += (screenY - view.height/2) * (1/view.scale - 1/scale);
   view.scale = scale;
   draw();
 }
 
-function selectPoint(x,y) {
+function selectPoint(screenX,screenY) {
   let nearest = null, minSquared = 100;
   for (const row of visible) {
     const [px,py] = screen(coords.get(row[0]));
-    const distance = (x-px)**2 + (y-py)**2;
+    const distance = (screenX-px)**2 + (screenY-py)**2;
     if (distance < minSquared) {
       minSquared = distance;
       nearest = row;
@@ -216,14 +216,14 @@ map.addEventListener("wheel",event => {
 },{passive:false});
 map.addEventListener("pointerdown",event => {
   map.setPointerCapture(event.pointerId);
-  pointer = {x:event.clientX,y:event.clientY,distance:0};
+  pointer = {clientX:event.clientX,clientY:event.clientY,distance:0};
 });
 map.addEventListener("pointermove",event => {
   if (!pointer) return;
-  const dx = event.clientX-pointer.x, dy = event.clientY-pointer.y;
-  view.x -= dx/view.scale;
-  view.y -= dy/view.scale;
-  pointer = {x:event.clientX,y:event.clientY,distance:pointer.distance+Math.abs(dx)+Math.abs(dy)};
+  const dx = event.clientX-pointer.clientX, dy = event.clientY-pointer.clientY;
+  view.centerX -= dx/view.scale;
+  view.centerY -= dy/view.scale;
+  pointer = {clientX:event.clientX,clientY:event.clientY,distance:pointer.distance+Math.abs(dx)+Math.abs(dy)};
   draw();
 });
 map.addEventListener("pointerup",event => {
@@ -239,8 +239,8 @@ map.addEventListener("keydown",event => {
   else if (event.key === "-") zoom(1/1.35);
   else if (event.key.startsWith("Arrow")) {
     event.preventDefault();
-    view.x += (event.key === "ArrowRight" ? 60 : event.key === "ArrowLeft" ? -60 : 0)/view.scale;
-    view.y += (event.key === "ArrowDown" ? 60 : event.key === "ArrowUp" ? -60 : 0)/view.scale;
+    view.centerX += (event.key === "ArrowRight" ? 60 : event.key === "ArrowLeft" ? -60 : 0)/view.scale;
+    view.centerY += (event.key === "ArrowDown" ? 60 : event.key === "ArrowUp" ? -60 : 0)/view.scale;
     draw();
   }
 });

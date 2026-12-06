@@ -1,102 +1,70 @@
-"""Загрузка GTFS и построение расписания на выбранную дату."""
+"""Суточное расписание из PostgreSQL и сравнение политик на двух версиях фида."""
 from __future__ import annotations
 
 import datetime as dt
 import hashlib
+import os
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import psycopg
 
-from gtfs.paths import OUT
-
-DAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
-KIND = {"bus": "А", "trolley": "Тб", "tram": "Тм", "3": "А", "11": "Тб", "0": "Тм"}
-TABLES = ["agency", "routes", "trips", "stop_times", "stops", "calendar", "calendar_dates", "frequencies", "transfers"]
-
-
-def secs(col: pd.Series) -> pd.Series:
-    """'25:07:30' -> 90450.0; пустая строка -> NaN. Часы не обрезаются по 24."""
-    p = col.where(col != "").str.split(":", expand=True).astype(float)
-    return p[0] * 3600 + p[1] * 60 + p[2]
+SOURCE_DB = os.getenv("GTFS_SOURCE_DB", "gtfs_task1")
+MODEL_DB = os.getenv("GTFS_MODEL_DB", "gtfs_task1_clean")
+TABLES = ["agency", "routes", "trips", "stop_times", "stops", "calendar", "calendar_dates", "frequencies"]
 
 
-def load(path) -> dict[str, pd.DataFrame]:
-    """Таблицы фида без исправлений (все поля — строки). В stop_times время переведено в секунды (seq, arr, dep)."""
-    path = Path(path)
-    cache = OUT / (path.stem + ".pkl")
-    if cache.exists() and cache.stat().st_mtime > path.stat().st_mtime:
-        return pd.read_pickle(cache)
-    with zipfile.ZipFile(path) as z:
-        names = {Path(n).stem: n for n in z.namelist()}
-        raw = {t: pd.read_csv(z.open(names[t]), dtype=str, keep_default_na=False, encoding="utf-8-sig") for t in TABLES if t in names}
-    raw = prepare(raw)
-    cache.parent.mkdir(exist_ok=True)
-    pd.to_pickle(raw, cache)
-    return raw
-
-
-def prepare(raw: dict) -> dict:
-    """Числовые seq, arr, dep и порядок (рейс, stop_sequence) в stop_times — так велит спецификация, это не исправление."""
-    st = raw["stop_times"]
-    if "seq" not in st:                                            # повторный вызов (уже разобранная таблица) только пересортирует
-        st["seq"], st["arr"], st["dep"] = st.stop_sequence.astype(int), secs(st.arrival_time), secs(st.departure_time)
-    keep = [c for c in ["trip_id", "stop_id", "seq", "arr", "dep"] if c in st]
-    raw["stop_times"] = st[keep].sort_values(["trip_id", "seq"], kind="stable", ignore_index=True)   # строковые копии не храним: память
-    return raw
+def read_table(connection, query, parameters=()) -> pd.DataFrame:
+    """Читает результат SQL порциями, сохраняя порядок строк и названия столбцов."""
+    with connection.cursor(name="model_rows", binary=True) as cursor:
+        cursor.execute(query, parameters)
+        columns = [field.name for field in cursor.description]
+        batches = []
+        while records := cursor.fetchmany(100_000):
+            batches.append(pd.DataFrame.from_records(records, columns=columns))
+    return pd.concat(batches, ignore_index=True) if batches else pd.DataFrame(columns=columns)
 
 
 def version(path) -> dict:
+    """Размер, SHA-256 и дата сборки исходного архива для паспорта фида."""
     path = Path(path)
+    with zipfile.ZipFile(path) as archive:
+        built = max(entry.date_time[:3] for entry in archive.infolist())
     return {"файл": path.name, "размер, байт": path.stat().st_size,
             "SHA-256": hashlib.sha256(path.read_bytes()).hexdigest(),
-            "собран (дата файлов в архиве)": "%04d-%02d-%02d" % max(i.date_time[:3] for i in zipfile.ZipFile(path).infolist())}
+            "собран (дата файлов в архиве)": dt.date(*built).isoformat()}
 
 
-# ---------------------------------------------------------------- календарь и политики
-def active_services(raw, day: dt.date, calendar: str = "open_end") -> set[str]:
-    """Сервисы, действующие в дату day.
-
-    strict   — буквально по спецификации: start_date <= day <= end_date и день недели;
-    open_end — end_date игнорируется (в фиде он сломан), start_date соблюдается;
-    pattern  — обе даты игнорируются, остаётся только недельный шаблон.
-    Исключения calendar_dates.txt применяются во всех трёх политиках.
-    """
-    cal, key = raw["calendar"], day.strftime("%Y%m%d")
-    ok = cal[DAYS[day.weekday()]] == "1"
-    if calendar != "pattern":
-        ok &= cal.start_date <= key
-    if calendar == "strict":
-        ok &= key <= cal.end_date
-    on = set(cal.service_id[ok])
-    if "calendar_dates" in raw:
-        x = raw["calendar_dates"]
-        x = x[x.date == key]
-        on = (on | set(x.service_id[x.exception_type == "1"])) - set(x.service_id[x.exception_type == "2"])
-    return on
+def active_services(connection, day: dt.date, calendar: str = "open_end") -> set[str]:
+    """Дни недели и исключения из SQL. strict учитывает обе даты, pattern — только неделю."""
+    if calendar not in {"strict", "open_end", "pattern"}: raise ValueError(calendar)
+    result = connection.execute("""
+        (SELECT service_id FROM lab.calendar
+         WHERE get_bit(week_mask, %s) = 1 AND (%s = 'pattern' OR start_date <= %s)
+           AND (%s <> 'strict' OR end_date IS NULL OR end_date >= %s)
+         UNION SELECT service_id FROM lab.calendar_dates WHERE date = %s AND exception_type = 1)
+        EXCEPT SELECT service_id FROM lab.calendar_dates WHERE date = %s AND exception_type = 2
+    """, (day.weekday(), calendar, day, calendar, day, day, day))
+    return {row[0] for row in result}
 
 
-def trip_table(raw) -> pd.DataFrame:
-    """По строке на рейс со stop_times: конечные, время начала и конца, подпись для поиска дублей."""
-    g = raw["stop_times"].groupby("trip_id", sort=False)
-    t = g.agg(s0=("stop_id", "first"), s1=("stop_id", "last"), t0=("dep", "first"), t1=("arr", "last"),
-              n=("seq", "size"), chk=("dep", "sum"))
-    t = raw["trips"].set_index("trip_id").join(t, how="inner")
-    if "frequencies" in raw:
-        f = raw["frequencies"].drop_duplicates("trip_id").set_index("trip_id")
-        t["plan"] = f.headway_secs.astype(float)
-        t["f0"], t["f1"] = secs(f.start_time), secs(f.end_time)
-    else:
-        t["plan"] = t["f0"] = t["f1"] = np.nan
-    r = raw["routes"].set_index("route_id")
-    kind = (r["transport_type"] if "transport_type" in r else r.route_type).map(KIND).fillna("?")
-    t["line"] = (kind + r.route_short_name).reindex(t.route_id).values + "/" + t.get("direction_id", "0")
-    return t
-
-
-DUP_KEY = ["route_id", "direction_id", "s0", "s1", "t0", "t1", "n", "chk"]
+def trip_table(connection) -> pd.DataFrame:
+    """Рейсы с посещениями, время первого выезда и плановый интервал. Время в секундах."""
+    trips = read_table(connection, """
+        SELECT trip_id, route_id, service_id, direction_id, transport_type, route_short_name,
+               extract(epoch FROM first_departure)::float8 AS t0, headway_secs::float8 AS plan,
+               extract(epoch FROM start_time)::float8 AS f0, extract(epoch FROM end_time)::float8 AS f1
+        FROM lab.trips JOIN lab.trip_summary USING (trip_id) JOIN lab.routes USING (route_id)
+        LEFT JOIN (SELECT DISTINCT ON (trip_id) trip_id, headway_secs, start_time, end_time
+                   FROM lab.frequencies ORDER BY trip_id, start_time) AS first_window USING (trip_id)
+        ORDER BY trip_id
+    """).set_index("trip_id")
+    kind = trips.transport_type.map({"bus": "А", "tram": "Тм", "trolley": "Тб"}).fillna("?")
+    trips["line"] = kind + trips.route_short_name + "/" + trips.direction_id.fillna(0).astype(int).astype(str)
+    return trips
 
 
 @dataclass
@@ -109,36 +77,37 @@ class Sched:
 
     def at(self, line: str, stop_id: str) -> pd.DataFrame:
         """Отправления направления line с остановки (без прибытий на конечную), по времени."""
-        e = self.ev[(self.ev.line == line) & (self.ev.stop_id == stop_id) & ~self.ev["last"]]
-        return e.sort_values("dep")
+        departures = self.ev[(self.ev.line == line) & (self.ev.stop_id == stop_id) & ~self.ev["last"]]
+        return departures.sort_values("dep")
 
 
-def clean(raw, day: dt.date, calendar: str = "open_end", dedupe: bool = True) -> Sched:
-    """Расписание суток day. Что делается и почему — см. таблицу проблем в отчёте:
-    календарь по политике `calendar`; frequencies.txt не размножает рейсы, а даёт плановый интервал;
-    рейсы без stop_times отброшены; полные дубли рейсов склеены; названия остановок нормализованы."""
-    t = trip_table(raw)                                    # inner join: рейсы без stop_times отпадают
-    t = t[t.service_id.isin(active_services(raw, day, calendar))]
-    if dedupe:
-        t = t[~t.duplicated(DUP_KEY)]
-    ev = raw["stop_times"][["trip_id", "stop_id", "seq", "arr", "dep"]]
-    ev = ev[ev.trip_id.isin(t.index)].copy()
-    ev["arr"], ev["dep"] = ev.arr.fillna(ev.dep), ev.dep.fillna(ev.arr)
-    ev = ev.dropna(subset=["dep"])
-    ev["line"] = t.line.reindex(ev.trip_id).values
-    ev["last"] = ev.trip_id.ne(ev.trip_id.shift(-1)).values
-    s = raw["stops"].set_index("stop_id")
-    stops = pd.DataFrame({"name": s.stop_name.str.strip().str.upper().str.replace(r"\s+", " ", regex=True),
-                          "lat": s.stop_lat.astype(float), "lon": s.stop_lon.astype(float)})
-    return Sched(day, ev.reset_index(drop=True), t[["route_id", "direction_id", "line", "t0", "plan"]], stops)
+def clean(day: dt.date) -> Sched:
+    """Читает расписание выбранного дня из очищенной базы. Время в секундах от начала суток."""
+    with psycopg.connect(dbname=MODEL_DB) as connection:
+        trips = trip_table(connection)
+        trips = trips[trips.service_id.isin(active_services(connection, day, "strict"))]
+        events = read_table(connection, """
+            SELECT trip_id, stop_id, stop_sequence AS seq,
+                   extract(epoch FROM coalesce(arrival_time, departure_time))::float8 AS arr,
+                   extract(epoch FROM coalesce(departure_time, arrival_time))::float8 AS dep
+            FROM lab.stop_times WHERE trip_id = ANY(%s) AND coalesce(departure_time, arrival_time) IS NOT NULL
+            ORDER BY trip_id, stop_sequence
+        """, (trips.index.tolist(),))
+        stops = read_table(connection, """
+            SELECT stop_id, stop_name AS name, stop_lat::float8 AS lat, stop_lon::float8 AS lon
+            FROM lab.stops ORDER BY stop_id
+        """).set_index("stop_id")
+    events["line"] = trips.line.reindex(events.trip_id).values
+    events["last"] = events.trip_id.ne(events.trip_id.shift(-1))
+    return Sched(day, events, trips[["route_id", "direction_id", "line", "t0", "plan"]], stops)
 
 
 def _frequency_starts(frequencies):
     """Генерирует старты для каждой записи с плановым интервалом."""
-    return (np.arange(a, b, h) for a, b, h in zip(frequencies.f0, frequencies.f1, frequencies.plan))
+    return (np.arange(start_time, end_time, headway) for start_time, end_time, headway in zip(frequencies.f0, frequencies.f1, frequencies.plan))
 
 
-def expanded_starts(t: pd.DataFrame) -> np.ndarray:
+def expanded_starts(trips: pd.DataFrame) -> np.ndarray:
     """Времена начала рейсов, если понимать frequencies.txt буквально (рейс — шаблон, повторяется с headway)."""
-    f = t.dropna(subset=["plan"])
-    return np.concatenate([t.t0[t.plan.isna()].values, *_frequency_starts(f)])
+    frequency_trips = trips.dropna(subset=["plan"])
+    return np.concatenate([trips.t0[trips.plan.isna()].values, *_frequency_starts(frequency_trips)])

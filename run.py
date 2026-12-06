@@ -8,13 +8,13 @@
 
 import sys
 
-from gtfs.experiments.audit import task1
+from gtfs.experiments.policies import task1
 from gtfs.experiments.frequency import task6
 from gtfs.experiments.city import task7
 from gtfs.experiments.journeys import task5
 from gtfs.experiments.network import task2
 from gtfs.experiments.waiting import task3, task4
-from gtfs.paths import RES
+from gtfs.config import RES
 
 TASKS = {
     "1": task1,

@@ -9,68 +9,76 @@ from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import dijkstra, shortest_path
 from gtfs.analysis import net
 
-from gtfs.paths import RES
-from gtfs.config import DISTRICT_NAMES
+from gtfs.config import RES, DISTRICT_NAMES
 from gtfs.presentation.output import INK, BLUE, ORANGE, AQUA, plt, tex, save
 from gtfs.schedule import sched, point, own_lines
 
 
 # ================================================================ задание 2
 def task2():
-    S, C = sched()
-    own_c = C.index[C.district != ""].values
-    G = net.stop_graph(S)
-    g_own = G[G.u.isin(own_c) & G.v.isin(own_c)]
-    lines, L = net.route_graph(S)
-    home = own_lines(S)
+    schedule, clusters = sched()
+    own_c = clusters.index[clusters.district != ""].values
+    stop_edges = net.stop_graph(schedule)
+    g_own = stop_edges[stop_edges.from_node.isin(own_c) & stop_edges.to_node.isin(own_c)]
+    lines, route_edges = net.route_graph(schedule)
+    home = own_lines(schedule)
     idx = pd.Series(np.arange(len(lines)), lines)[home.index].values
-    Lo = L[idx][:, idx]
-    D = shortest_path(Lo, unweighted=True)
+    Lo = route_edges[idx][:, idx]
+    route_distances = shortest_path(Lo, unweighted=True)
 
     # размеры графов и чувствительность к пешеходному расстоянию
     rows = []
-    for r in [0, 150, 300, 500]:
-        Lr = L if r == net.R_WALK else net.route_graph(S, r)[1]
-        own_graph = Lo if r == net.R_WALK else Lr[idx][:, idx]
-        Dr = D if r == net.R_WALK else shortest_path(own_graph, unweighted=True)
+    for radius_m in [0, 150, 300, 500]:
+        Lr = route_edges if radius_m == net.R_WALK else net.route_graph(schedule, radius_m)[1]
+        own_graph = Lo if radius_m == net.R_WALK else Lr[idx][:, idx]
+        Dr = route_distances if radius_m == net.R_WALK else shortest_path(own_graph, unweighted=True)
         ok = np.isfinite(Dr) & (Dr > 0)
-        rows.append({"пешком, м": r, "дуг (город)": Lr.nnz, "дуг (районы)": own_graph.nnz,
+        rows.append({"пешком, м": radius_m, "дуг (город)": Lr.nnz, "дуг (районы)": own_graph.nnz,
                      "ср. расстояние": Dr[ok].mean(), "диаметр": int(Dr[ok].max()), "несвязных пар, %": 100 * (~np.isfinite(Dr)).mean()})
     tex(pd.DataFrame(rows), "t2_walk", "rrrrrr", digits={"несвязных пар, %": 1})
     sizes = pd.DataFrame([
-        {"граф": "остановок, весь город", "вершин": C.shape[0], "дуг": len(G)},
-        {"граф": "остановок, свои районы", "вершин": len(set(g_own.u) | set(g_own.v)), "дуг": len(g_own)},
-        {"граф": "маршрутов, весь город", "вершин": len(lines), "дуг": L.nnz},
+        {"граф": "остановок, весь город", "вершин": clusters.shape[0], "дуг": len(stop_edges)},
+        {"граф": "остановок, свои районы", "вершин": len(set(g_own.from_node) | set(g_own.to_node)), "дуг": len(g_own)},
+        {"граф": "маршрутов, весь город", "вершин": len(lines), "дуг": route_edges.nnz},
         {"граф": "маршрутов, свои районы", "вершин": len(idx), "дуг": Lo.nnz}])
     tex(sizes, "t2_sizes", "lrr")
-    print("точек по районам:", C.district.value_counts().to_dict(), "| stop_id на точку:", round(C.n_ids.mean(), 2),
+    print("точек по районам:", clusters.district.value_counts().to_dict(), "| stop_id на точку:", round(clusters.n_ids.mean(), 2),
           "| направлений по районам:", home.value_counts().to_dict())
 
     # характеристика 1: точное число пересадок между точками районов
-    R = net.rides(S, own_c)
-    d_src, d_all = C.district[own_c].values, C.district.values
+    ride_counts = net.rides(schedule, own_c)
+    d_src, d_all = clusters.district[own_c].values, clusters.district.values
     names = DISTRICT_NAMES
-    tr = pd.DataFrame([{"из / в": a, **{b: (lambda x: x[np.isfinite(x) & (x > 0)].mean() - 1)(R[d_src == a][:, d_all == b]) for b in names},
-                        "весь город": (lambda x: x[np.isfinite(x) & (x > 0)].mean() - 1)(R[d_src == a])} for a in names])
-    tex(tr, "t2_transfers", "lrrrr")
-    kc = R[d_src == "Колпинский"][:, np.isin(d_all, names[:2])]
+    def mean_transfers(counts):
+        reachable = counts[np.isfinite(counts) & (counts > 0)]
+        return reachable.mean() - 1
+
+    district_rows = []
+    for origin_district in names:
+        from_district = ride_counts[d_src == origin_district]
+        row = {"из / в": origin_district}
+        for destination_district in names: row[destination_district] = mean_transfers(from_district[:, d_all == destination_district])
+        row["весь город"] = mean_transfers(from_district)
+        district_rows.append(row)
+    tex(pd.DataFrame(district_rows), "t2_transfers", "lrrrr")
+    kc = ride_counts[d_src == "Колпинский"][:, np.isin(d_all, names[:2])]
     reachable = kc[np.isfinite(kc) & (kc > 0)]
     print("Колпинский → Приморский и Петроградский, число пересадок (% достижимых пар):",
           (pd.Series(reachable.astype(int) - 1).value_counts(normalize=True).sort_index() * 100).round(1).to_dict())
 
     # граф маршрутов занижает число пересадок: он не знает порядка остановок
-    sub = copy.copy(S)
-    sub.ev = S.ev[S.ev.c.isin(own_c)]
+    sub = copy.copy(schedule)
+    sub.ev = schedule.ev[schedule.ev.cluster_id.isin(own_c)]
     R0 = net.rides(sub, own_c)[:, own_c]
     ls = net.line_stops(sub)
     edge = ls.groupby("line").seq.agg(["min", "max"]).reindex(ls.line)
     sub_lines, L_sub = net.route_graph(sub)
     li, ci = pd.Series(np.arange(len(sub_lines)), sub_lines), pd.Series(np.arange(len(own_c)), own_c)
     Ds = shortest_path(L_sub, unweighted=True)
-    inc = lambda mask: coo_matrix((np.ones(mask.sum()), (ci[ls.c[mask]].values, li[ls.line[mask]].values)), shape=(len(own_c), len(sub_lines))).toarray() > 0
+    inc = lambda mask: coo_matrix((np.ones(mask.sum()), (ci[ls.cluster_id[mask]].values, li[ls.line[mask]].values)), shape=(len(own_c), len(sub_lines))).toarray() > 0
     board, alight = inc(ls.seq.values < edge["max"].values), inc(ls.seq.values > edge["min"].values)
-    via = np.stack([Ds[b].min(axis=0) if b.any() else np.full(len(sub_lines), np.inf) for b in board])  # до каждого направления
-    est = np.stack([via[:, a].min(axis=1) if a.any() else np.full(len(own_c), np.inf) for a in alight], axis=1)
+    via = np.stack([Ds[boarding_mask].min(axis=0) if boarding_mask.any() else np.full(len(sub_lines), np.inf) for boarding_mask in board])  # до каждого направления
+    est = np.stack([via[:, alighting_mask].min(axis=1) if alighting_mask.any() else np.full(len(own_c), np.inf) for alighting_mask in alight], axis=1)
     both = np.isfinite(R0) & (R0 > 0) & np.isfinite(est)
     print(f"своя подсеть: точное среднее число пересадок {R0[both].mean() - 1:.3f}, по графу маршрутов {est[both].mean():.3f}; "
           f"граф маршрутов занижает в {100 * (est[both] < R0[both] - 1).mean():.1f}% пар, завышает в {100 * (est[both] > R0[both] - 1).mean():.1f}%")
@@ -80,18 +88,18 @@ def task2():
     bc = pd.Series(nx.betweenness_centrality(Gr)).sort_index().values
     hubs = pd.DataFrame({"направление": home.index, "район": home.values, "степень": np.asarray(Lo.sum(1)).ravel().astype(int), "посредничество": bc})
     tex(hubs.sort_values("посредничество", ascending=False).head(8), "t2_hub_lines", "llrr", digits=3)
-    Gs = nx.from_pandas_edgelist(g_own, "u", "v", ["sec"], create_using=nx.DiGraph)
+    Gs = nx.from_pandas_edgelist(g_own, "from_node", "to_node", ["sec"], create_using=nx.DiGraph)
     bs = pd.Series(nx.betweenness_centrality(Gs, weight="sec")).sort_values(ascending=False).head(8)
-    tex(pd.DataFrame({"точка": C.name[bs.index].values, "район": C.district[bs.index].values,
-                      "маршрутов": [S.ev[S.ev.c == c].line.str.split("/").str[0].nunique() for c in bs.index], "посредничество": bs.values}),
+    tex(pd.DataFrame({"точка": clusters.name[bs.index].values, "район": clusters.district[bs.index].values,
+                      "маршрутов": [schedule.ev[schedule.ev.cluster_id == cluster_id].line.str.split("/").str[0].nunique() for cluster_id in bs.index], "посредничество": bs.values}),
         "t2_hub_stops", "p{7cm}lrr", digits=3)
-    print("компоненты графа остановок своих районов:", sorted(len(c) for c in nx.weakly_connected_components(Gs)))
+    print("компоненты графа остановок своих районов:", sorted(len(component) for component in nx.weakly_connected_components(Gs)))
 
     # характеристика 3: что изменится, если удалить один маршрут (своя подсеть, точные пересадки)
     base = (R0[np.isfinite(R0) & (R0 > 0)].mean() - 1, int((~np.isfinite(R0)).sum()))
     rows = []
     for route in sorted(set(home.index.str.split("/").str[0])):
-        cut = copy.copy(S)
+        cut = copy.copy(schedule)
         cut.ev = sub.ev[sub.ev.line.str.split("/").str[0] != route]
         Rc = net.rides(cut, own_c)[:, own_c]
         ok = np.isfinite(Rc) & (Rc > 0)
@@ -107,22 +115,22 @@ def task2():
           f"маршрутов, удаление которых ничего не меняет: {((rem.iloc[:, 2] == 0) & (rem.iloc[:, 3].abs() < 1e-4)).sum()} из {len(rem)}")
 
     # характеристика 4: связность районов с центром (Гостиный двор): пересадки и время в салоне
-    centre = point(S, C, "", 'СТ. МЕТРО "ГОСТИНЫЙ ДВОР"')
-    w = net.walk_table(S)
-    w = w[w.w > 0].assign(u=lambda t: S.stops.c.reindex(t.u).values, v=lambda t: S.stops.c.reindex(t.v).values)
-    w = w[w.u != w.v].groupby(["u", "v"]).w.min().reset_index()
-    n = len(C)
-    M = coo_matrix((np.r_[G.sec, w.w + 1], (np.r_[G.u, w.u], np.r_[G.v, w.v])), shape=(n, n)).tocsr()
-    tt = dijkstra(M.T, indices=centre) / 60                           # до центра: граф с обращёнными дугами
-    Rc = R[:, centre] - 1
+    centre = point(schedule, clusters, "", 'СТ. МЕТРО "ГОСТИНЫЙ ДВОР"')
+    walk_edges = net.walk_table(schedule)
+    walk_edges = walk_edges[walk_edges.walk_seconds > 0].assign(from_node=lambda edges: schedule.stops.cluster_id.reindex(edges.from_node).values, to_node=lambda edges: schedule.stops.cluster_id.reindex(edges.to_node).values)
+    walk_edges = walk_edges[walk_edges.from_node != walk_edges.to_node].groupby(["from_node", "to_node"]).walk_seconds.min().reset_index()
+    cluster_count = len(clusters)
+    travel_times = coo_matrix((np.r_[stop_edges.sec, walk_edges.walk_seconds + 1], (np.r_[stop_edges.from_node, walk_edges.from_node], np.r_[stop_edges.to_node, walk_edges.to_node])), shape=(cluster_count, cluster_count)).tocsr()
+    tt = dijkstra(travel_times.T, indices=centre) / 60                           # до центра: граф с обращёнными дугами
+    Rc = ride_counts[:, centre] - 1
     conn = pd.DataFrame({"район": names,
-                         "пересадок, медиана": [int(np.median(Rc[d_src == a])) for a in names],
-                         "точек с ≤ 1 пересадкой, %": [100 * (Rc[d_src == a] <= 1).mean() for a in names],
-                         "без ожидания, мин": [np.median(tt[own_c][d_src == a]) for a in names]})
+                         "пересадок, медиана": [int(np.median(Rc[d_src == origin_district])) for origin_district in names],
+                         "точек с ≤ 1 пересадкой, %": [100 * (Rc[d_src == origin_district] <= 1).mean() for origin_district in names],
+                         "без ожидания, мин": [np.median(tt[own_c][d_src == origin_district]) for origin_district in names]})
     tex(conn, "t2_centre", "lrrr", digits=0)
 
     # рисунок графа маршрутов своих районов: положение вершины — центр масс остановок направления в своих районах
-    ls_all = net.line_stops(S).merge(S.stops[["lat", "lon", "district"]], left_on="stop_id", right_index=True)
+    ls_all = net.line_stops(schedule).merge(schedule.stops[["lat", "lon", "district"]], left_on="stop_id", right_index=True)
     pos = ls_all[ls_all.district != ""].groupby("line")[["lon", "lat"]].mean().reindex(home.index)
     kind = home.index.str.extract(r"^(Тб|Тм|А)")[0].values
     deg = np.asarray(Lo.sum(1)).ravel()
@@ -130,17 +138,17 @@ def task2():
     fig, axes = plt.subplots(1, 2, figsize=(7.2, 3.3))
     for ax, (title, sel) in zip(axes, [("Приморский и Петроградский", home.values != "Колпинский"),
                                      ("Колпинский", home.values == "Колпинский")]):
-        e = sel[ii] & sel[jj]
-        ax.plot(np.c_[pos.lon.values[ii[e]], pos.lon.values[jj[e]]].T, np.c_[pos.lat.values[ii[e]], pos.lat.values[jj[e]]].T, color="#b9b8b2", lw=0.2, alpha=0.25, zorder=1)
-        for k, col, lab in [("А", BLUE, "автобус"), ("Тб", ORANGE, "троллейбус"), ("Тм", AQUA, "трамвай")]:
-            s = sel & (kind == k)
-            ax.scatter(pos.lon[s], pos.lat[s], s=4 + deg[s] * 0.5, color=col, edgecolor="white", linewidth=0.5, zorder=2, label=lab)
+        visible_edges = sel[ii] & sel[jj]
+        ax.plot(np.c_[pos.lon.values[ii[visible_edges]], pos.lon.values[jj[visible_edges]]].T, np.c_[pos.lat.values[ii[visible_edges]], pos.lat.values[jj[visible_edges]]].T, color="#b9b8b2", lw=0.2, alpha=0.25, zorder=1)
+        for mode, col, lab in [("А", BLUE, "автобус"), ("Тб", ORANGE, "троллейбус"), ("Тм", AQUA, "трамвай")]:
+            visible_lines = sel & (kind == mode)
+            ax.scatter(pos.lon[visible_lines], pos.lat[visible_lines], s=4 + deg[visible_lines] * 0.5, color=col, edgecolor="white", linewidth=0.5, zorder=2, label=lab)
         top = pd.Series(bc * sel, home.index.str.split("/").str[0]).groupby(level=0).max().nlargest(3)
-        for k, (route, _) in enumerate(top.items()):                 # подписи: три маршрута с наибольшим посредничеством
-            i = int(np.flatnonzero(sel & (home.index.str.split("/").str[0] == route))[0])
-            ax.annotate(route, (pos.lon.iloc[i], pos.lat.iloc[i]), xytext=(18, 14 - 16 * k), textcoords="offset points", fontsize=7, color=INK,
+        for label_number, (route, _) in enumerate(top.items()):                 # подписи: три маршрута с наибольшим посредничеством
+            label_index = int(np.flatnonzero(sel & (home.index.str.split("/").str[0] == route))[0])
+            ax.annotate(route, (pos.lon.iloc[label_index], pos.lat.iloc[label_index]), xytext=(18, 14 - 16 * label_number), textcoords="offset points", fontsize=7, color=INK,
                         arrowprops={"arrowstyle": "-", "color": INK, "lw": 0.6}, bbox={"fc": "white", "ec": "none", "pad": 1})
-        print(f"рисунок: {title}: {sel.sum()} направлений, {int(e.sum())} дуг внутри, {int((sel[ii] & ~sel[jj]).sum())} дуг в другую часть")
+        print(f"рисунок: {title}: {sel.sum()} направлений, {int(visible_edges.sum())} дуг внутри, {int((sel[ii] & ~sel[jj]).sum())} дуг в другую часть")
         ax.set_title(f"{title}: {sel.sum()}", fontsize=8, color=INK, loc="left")
         ax.set_aspect(1 / np.cos(np.deg2rad(59.9)), adjustable="datalim")
         ax.grid(False)

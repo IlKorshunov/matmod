@@ -3,7 +3,7 @@ import matplotlib
 import numpy as np
 import pandas as pd
 
-from gtfs.paths import RES
+from gtfs.config import RES
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
@@ -21,13 +21,13 @@ def tex(df: pd.DataFrame, name: str, spec: str | None = None, digits=2):
     df.to_csv(RES / f"{name}.csv", index=False)
     dig = digits if isinstance(digits, dict) else {}
 
-    def cell(v, col):
-        if isinstance(v, (float, np.floating)):
-            return "—" if np.isnan(v) else f"{v:.{dig.get(col, digits if isinstance(digits, int) else 2)}f}".replace(".", ",")
-        return str(v).translate(ESC)
+    def cell(value, col):
+        if isinstance(value, (float, np.floating)):
+            return "—" if np.isnan(value) else f"{value:.{dig.get(col, digits if isinstance(digits, int) else 2)}f}".replace(".", ",")
+        return str(value).translate(ESC)
 
-    rows = [" & ".join(cell(v, c) for v, c in zip(r, df.columns)) + r" \\" for r in df.itertuples(index=False)]
-    head = " & ".join(str(c).translate(ESC) for c in df.columns)
+    rows = [" & ".join(cell(value, column) for value, column in zip(row, df.columns)) + r" \\" for row in df.itertuples(index=False)]
+    head = " & ".join(str(column).translate(ESC) for column in df.columns)
     (RES / f"{name}.tex").write_text(f"\\begin{{tabular}}{{{spec or 'l' * df.shape[1]}}}\\toprule\n{head} \\\\ \\midrule\n"
                                      + "\n".join(rows) + "\n\\bottomrule\\end{tabular}\n", encoding="utf-8")
     print(f"== таблица {name}: {len(df)} строк")

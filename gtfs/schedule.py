@@ -1,21 +1,12 @@
 """Расписание, выбор объектов и расчёт сводок по окну."""
 from __future__ import annotations
 
-from functools import lru_cache
-
 import pandas as pd
 from gtfs.feed import clean
-from gtfs.analysis import metrics as m
+from gtfs.analysis import metrics
 from gtfs.analysis import net
 
-from gtfs.paths import FEED, DISTRICTS
-from gtfs.config import WD, H
-
-
-@lru_cache(maxsize=1)
-def raw_feed():
-    """Возвращает исходные таблицы закреплённого фида."""
-    return clean.load(FEED)
+from gtfs.config import DISTRICTS, WD, SECONDS_PER_HOUR
 
 
 _schedules = {}
@@ -24,50 +15,50 @@ _schedules = {}
 def sched(day=WD) -> tuple[clean.Sched, pd.DataFrame]:
     """Очищенное расписание суток и таблица точек (кластеров остановок)."""
     if day not in _schedules:
-        S = clean.clean(raw_feed(), day)
-        _schedules[day] = S, net.add_clusters(S, DISTRICTS)
+        schedule = clean.clean(day)
+        _schedules[day] = schedule, net.add_clusters(schedule, DISTRICTS)
     return _schedules[day]
 
 
-def point(S, C, district, name) -> int:
+def point(schedule, clusters, district, name) -> int:
     """Точка по названию и району; если одноимённых несколько — та, где больше отправлений."""
-    cand = C.index[(C.district == district) & (C.name == name)]
-    return int(S.ev[S.ev.c.isin(cand)].c.value_counts().idxmax())
+    cand = clusters.index[(clusters.district == district) & (clusters.name == name)]
+    return int(schedule.ev[schedule.ev.cluster_id.isin(cand)].cluster_id.value_counts().idxmax())
 
 
-def ids(S, c) -> set:
-    return set(S.stops.index[S.stops.c == c])
+def ids(schedule, cluster_id) -> set:
+    return set(schedule.stops.index[schedule.stops.cluster_id == cluster_id])
 
 
-def ref_stops(S) -> pd.Series:
+def ref_stops(schedule) -> pd.Series:
     """Опорная остановка направления для показателей маршрута: средняя из его остановок в своих районах."""
-    ls = net.line_stops(S).sort_values(["line", "seq"])
-    own = ls[ls.stop_id.isin(S.stops.index[S.stops.district != ""])]
-    return own.groupby("line").stop_id.agg(lambda s: s.iloc[len(s) // 2] if len(s) >= 2 else None).dropna()
+    ls = net.line_stops(schedule).sort_values(["line", "seq"])
+    own = ls[ls.stop_id.isin(schedule.stops.index[schedule.stops.district != ""])]
+    return own.groupby("line").stop_id.agg(lambda stop_ids: stop_ids.iloc[len(stop_ids) // 2] if len(stop_ids) >= 2 else None).dropna()
 
 
-def route_row(S, line, stop, a, b) -> dict:
-    e = S.at(line, stop)
-    t = e.dep.values
-    n = int(((t >= a) & (t < b)).sum())
-    return {"рейсов/ч": n / (b - a) * H, "EW, мин": m.mean_wait(t, a, b) / 60, "η": m.efficiency(t, a, b),
-            "W90, мин": m.wait_quantile(t, a, b) / 60}
+def route_row(schedule, line, stop, window_start, window_end) -> dict:
+    events = schedule.at(line, stop)
+    departures = events.dep.values
+    departure_count = int(((departures >= window_start) & (departures < window_end)).sum())
+    return {"рейсов/ч": departure_count / (window_end - window_start) * SECONDS_PER_HOUR, "EW, мин": metrics.mean_wait(departures, window_start, window_end) / 60, "η": metrics.efficiency(departures, window_start, window_end),
+            "W90, мин": metrics.wait_quantile(departures, window_start, window_end) / 60}
 
 
-def own_lines(S) -> pd.Series:
+def own_lines(schedule) -> pd.Series:
     """Направления своих районов (не меньше двух остановок в районе) и «домашний» район каждого."""
-    ls = net.line_stops(S).merge(S.stops[["district"]], left_on="stop_id", right_index=True)
-    k = ls[ls.district != ""].groupby(["line", "district"]).size().unstack(fill_value=0)
-    return k[(k >= 2).any(axis=1)].idxmax(axis=1)
+    ls = net.line_stops(schedule).merge(schedule.stops[["district"]], left_on="stop_id", right_index=True)
+    stops_by_district = ls[ls.district != ""].groupby(["line", "district"]).size().unstack(fill_value=0)
+    return stops_by_district[(stops_by_district >= 2).any(axis=1)].idxmax(axis=1)
 
 
-def all_lines_table(S, ref, a, b) -> pd.DataFrame:
-    return pd.DataFrame([{"направление": line, **route_row(S, line, stop, a, b)} for line, stop in ref.items()]).set_index("направление")
+def all_lines_table(schedule, ref, window_start, window_end) -> pd.DataFrame:
+    return pd.DataFrame([{"направление": line, **route_row(schedule, line, stop, window_start, window_end)} for line, stop in ref.items()]).set_index("направление")
 
 
-def all_points_table(S, points, a, b) -> pd.DataFrame:
+def all_points_table(schedule, points, window_start, window_end) -> pd.DataFrame:
     rows = []
-    for c in points:
-        r = net.stop_metrics(S, c, a, b)
-        rows.append({"c": c, "S1, мин": r["S1"] / 60, "S2": r["S2"], "без объед., мин": r["S1_one"] / 60, "маршрутов": r["lines"], "целей": r["targets"], "отпр./ч": r["dep_h"]})
-    return pd.DataFrame(rows).set_index("c")
+    for cluster_id in points:
+        summary = net.stop_metrics(schedule, cluster_id, window_start, window_end)
+        rows.append({"cluster_id": cluster_id, "S1, мин": summary["S1"] / 60, "S2": summary["S2"], "без объед., мин": summary["S1_one"] / 60, "маршрутов": summary["lines"], "целей": summary["targets"], "отпр./ч": summary["dep_h"]})
+    return pd.DataFrame(rows).set_index("cluster_id")
