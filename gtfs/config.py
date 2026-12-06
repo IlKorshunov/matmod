@@ -1,6 +1,10 @@
 """Пути проекта, даты, окна и выбранные объекты команды 3."""
 import datetime as dt
+import os
 from pathlib import Path
+
+SOURCE_DB = os.getenv("GTFS_SOURCE_DB", "gtfs_task1")
+MODEL_DB = os.getenv("GTFS_MODEL_DB", "gtfs_task1_clean")
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "data"

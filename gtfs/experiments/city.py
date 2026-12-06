@@ -4,7 +4,7 @@ from __future__ import annotations
 from gtfs.analysis import net
 
 from gtfs.config import RES, AM
-from gtfs.presentation.output import tex
+from gtfs.output import tex
 from gtfs.schedule import sched, all_lines_table, all_points_table
 
 

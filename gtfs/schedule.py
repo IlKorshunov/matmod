@@ -1,21 +1,99 @@
 """Расписание, выбор объектов и расчёт сводок по окну."""
 from __future__ import annotations
 
+import datetime as dt
+from dataclasses import dataclass
+
 import pandas as pd
-from gtfs.feed import clean
+import psycopg
 from gtfs.analysis import metrics
 from gtfs.analysis import net
 
-from gtfs.config import DISTRICTS, WD, SECONDS_PER_HOUR
+from gtfs.config import DISTRICTS, MODEL_DB, WD, SECONDS_PER_HOUR
+
+
+def read_table(connection, query, parameters=()) -> pd.DataFrame:
+    """Читает результат SQL порциями, сохраняя порядок строк и названия столбцов."""
+    with connection.cursor(name="model_rows", binary=True) as cursor:
+        cursor.execute(query, parameters)
+        columns = [field.name for field in cursor.description]
+        batches = []
+        while records := cursor.fetchmany(100_000):
+            batches.append(pd.DataFrame.from_records(records, columns=columns))
+    return pd.concat(batches, ignore_index=True) if batches else pd.DataFrame(columns=columns)
+
+
+def active_services(connection, day: dt.date, calendar: str = "open_end") -> set[str]:
+    """Дни недели и исключения из SQL. strict учитывает обе даты, pattern — только неделю."""
+    if calendar not in {"strict", "open_end", "pattern"}: raise ValueError(calendar)
+    result = connection.execute("""
+        (SELECT service_id FROM lab.calendar
+         WHERE get_bit(week_mask, %s) = 1 AND (%s = 'pattern' OR start_date <= %s)
+           AND (%s <> 'strict' OR end_date IS NULL OR end_date >= %s)
+         UNION SELECT service_id FROM lab.calendar_dates WHERE date = %s AND exception_type = 1)
+        EXCEPT SELECT service_id FROM lab.calendar_dates WHERE date = %s AND exception_type = 2
+    """, (day.weekday(), calendar, day, calendar, day, day, day))
+    return {row[0] for row in result}
+
+
+def trip_table(connection) -> pd.DataFrame:
+    """Рейсы с посещениями, время первого выезда и плановый интервал. Время в секундах."""
+    trips = read_table(connection, """
+        SELECT trip_id, route_id, service_id, direction_id, transport_type, route_short_name,
+               extract(epoch FROM first_departure)::float8 AS t0, headway_secs::float8 AS plan,
+               extract(epoch FROM start_time)::float8 AS f0, extract(epoch FROM end_time)::float8 AS f1
+        FROM lab.trips JOIN lab.trip_summary USING (trip_id) JOIN lab.routes USING (route_id)
+        LEFT JOIN (SELECT DISTINCT ON (trip_id) trip_id, headway_secs, start_time, end_time
+                   FROM lab.frequencies ORDER BY trip_id, start_time) AS first_window USING (trip_id)
+        ORDER BY trip_id
+    """).set_index("trip_id")
+    kind = trips.transport_type.map({"bus": "А", "tram": "Тм", "trolley": "Тб"}).fillna("?")
+    trips["line"] = kind + trips.route_short_name + "/" + trips.direction_id.fillna(0).astype(int).astype(str)
+    return trips
+
+
+@dataclass
+class Sched:
+    """Очищенное расписание одних суток обслуживания."""
+    day: dt.date
+    ev: pd.DataFrame       # события: trip_id, line, stop_id, seq, arr, dep (секунды от начала суток обслуживания)
+    trips: pd.DataFrame    # индекс trip_id: route_id, direction_id, line, t0, plan (плановый интервал из frequencies)
+    stops: pd.DataFrame    # индекс stop_id: name, lat, lon
+
+    def at(self, line: str, stop_id: str) -> pd.DataFrame:
+        """Отправления направления line с остановки (без прибытий на конечную), по времени."""
+        departures = self.ev[(self.ev.line == line) & (self.ev.stop_id == stop_id) & ~self.ev["last"]]
+        return departures.sort_values("dep")
+
+
+def load_schedule(day: dt.date) -> Sched:
+    """Читает расписание выбранного дня из очищенной базы. Время в секундах от начала суток."""
+    with psycopg.connect(dbname=MODEL_DB) as connection:
+        trips = trip_table(connection)
+        trips = trips[trips.service_id.isin(active_services(connection, day, "strict"))]
+        events = read_table(connection, """
+            SELECT trip_id, stop_id, stop_sequence AS seq,
+                   extract(epoch FROM coalesce(arrival_time, departure_time))::float8 AS arr,
+                   extract(epoch FROM coalesce(departure_time, arrival_time))::float8 AS dep
+            FROM lab.stop_times WHERE trip_id = ANY(%s) AND coalesce(departure_time, arrival_time) IS NOT NULL
+            ORDER BY trip_id, stop_sequence
+        """, (trips.index.tolist(),))
+        stops = read_table(connection, """
+            SELECT stop_id, stop_name AS name, stop_lat::float8 AS lat, stop_lon::float8 AS lon
+            FROM lab.stops ORDER BY stop_id
+        """).set_index("stop_id")
+    events["line"] = trips.line.reindex(events.trip_id).values
+    events["last"] = events.trip_id.ne(events.trip_id.shift(-1))
+    return Sched(day, events, trips[["route_id", "direction_id", "line", "t0", "plan"]], stops)
 
 
 _schedules = {}
 
 
-def sched(day=WD) -> tuple[clean.Sched, pd.DataFrame]:
+def sched(day=WD) -> tuple[Sched, pd.DataFrame]:
     """Очищенное расписание суток и таблица точек (кластеров остановок)."""
     if day not in _schedules:
-        schedule = clean.clean(day)
+        schedule = load_schedule(day)
         _schedules[day] = schedule, net.add_clusters(schedule, DISTRICTS)
     return _schedules[day]
 

@@ -7,7 +7,7 @@ from gtfs.analysis import metrics
 from gtfs.analysis import net
 
 from gtfs.config import RES, SECONDS_PER_HOUR, AM, JCAP
-from gtfs.presentation.output import INK, BLUE, ORANGE, plt, tex, save
+from gtfs.output import INK, BLUE, ORANGE, plt, tex, save
 from gtfs.schedule import sched, point, ids
 
 

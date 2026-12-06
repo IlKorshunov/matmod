@@ -62,7 +62,7 @@ psql -X -d gtfs_task1_clean -f gtfs/sql/bug.sql
 | [02_load.sql](02_load.sql) | После очистки создаёт справочники видов транспорта и линий пути, внешние ключи и представление `routes`. |
 | [trip_summary.sql](trip_summary.sql) | Создаёт в обеих базах `trip_summary` с первой и последней остановками, временем выезда и прибытия и числом посещений каждого рейса с расписанием. |
 | [tests/test_fix_bug.py](../../tests/test_fix_bug.py) | Проверяет шесть исправлений на маленьком примере и повторно запускает очистку. |
-| [gtfs/feed/clean.py](../feed/clean.py) | Читает из PostgreSQL действующие рейсы, остановки и времена на выбранную дату для моделирования. |
+| [gtfs/schedule.py](../schedule.py) | Читает из PostgreSQL действующие рейсы, остановки и времена на выбранную дату для моделирования. |
 | [gtfs/experiments/policies.py](../experiments/policies.py) | Сравнивает пять способов обработки календаря, интервалов и дублей по числу рейсов и ожиданию. Запуск через `.venv/bin/python run.py 1` с [зависимостями проекта](../../README.md). Результат — `results/t1_policies.csv`. |
 
 Для проверки на учебном примере один раз создайте пустую базу командой `createdb -T template0 -E UTF8 gtfs_test`. Затем выполните `PGDATABASE=gtfs_test .venv/bin/python tests/test_fix_bug.py`. Тест откатывает свои изменения.

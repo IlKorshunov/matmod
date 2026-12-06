@@ -3,7 +3,7 @@ import pandas as pd
 from scipy.stats import spearmanr
 
 from gtfs.config import RES, AM
-from gtfs.presentation.output import tex
+from gtfs.output import tex
 from gtfs.schedule import all_lines_table, all_points_table, own_lines, ref_stops, sched
 
 

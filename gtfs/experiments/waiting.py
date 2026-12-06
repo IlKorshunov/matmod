@@ -9,7 +9,7 @@ from gtfs.analysis import examples
 from gtfs.analysis.passenger_models import compare_arrivals
 
 from gtfs.config import WD, WE, SECONDS_PER_HOUR, AM, WINDOWS, ROUTES, HEADWAY_EXAMPLES, STOPS
-from gtfs.presentation.output import INK, BLUE, ORANGE, plt, tex, save
+from gtfs.output import INK, BLUE, ORANGE, plt, tex, save
 from gtfs.schedule import sched, point, ids, ref_stops, route_row
 
 
