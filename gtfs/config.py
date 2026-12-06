@@ -11,6 +11,7 @@ DATA = ROOT / "data"
 FEED = DATA / "ru-spb-feed.zip"
 DISTRICTS = DATA / "districts.geojson"
 RES = ROOT / "results"
+TABLE_DIR = ROOT / "report" / "tables"
 
 WD, WE = dt.date(2026, 11, 16), dt.date(2026, 11, 21)
 SECONDS_PER_HOUR = 3600

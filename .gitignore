@@ -13,7 +13,6 @@ __pycache__/
 # Local GTFS input and cache
 /data/*.zip
 /data/ru-spb-feed/
-!/data/sample_feed.zip
 /out/
 
 # Logs, submission archives and LaTeX intermediates
@@ -29,3 +28,5 @@ __pycache__/
 /report/*.toc
 /report/*.xdv
 /report/overview.pdf
+
+/report/generated/

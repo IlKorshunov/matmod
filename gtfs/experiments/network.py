@@ -9,8 +9,8 @@ from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import dijkstra, shortest_path
 from gtfs.analysis import net
 
-from gtfs.config import RES, DISTRICT_NAMES
-from gtfs.output import INK, BLUE, ORANGE, AQUA, plt, tex, save
+from gtfs.config import TABLE_DIR, DISTRICT_NAMES
+from gtfs.output import INK, plt, save_table, save
 from gtfs.schedule import sched, point, own_lines
 
 
@@ -35,13 +35,13 @@ def task2():
         ok = np.isfinite(Dr) & (Dr > 0)
         rows.append({"пешком, м": radius_m, "дуг (город)": Lr.nnz, "дуг (районы)": own_graph.nnz,
                      "ср. расстояние": Dr[ok].mean(), "диаметр": int(Dr[ok].max()), "несвязных пар, %": 100 * (~np.isfinite(Dr)).mean()})
-    tex(pd.DataFrame(rows), "t2_walk", "rrrrrr", digits={"несвязных пар, %": 1})
+    save_table(pd.DataFrame(rows), "t2_walk")
     sizes = pd.DataFrame([
         {"граф": "остановок, весь город", "вершин": clusters.shape[0], "дуг": len(stop_edges)},
         {"граф": "остановок, свои районы", "вершин": len(set(g_own.from_node) | set(g_own.to_node)), "дуг": len(g_own)},
         {"граф": "маршрутов, весь город", "вершин": len(lines), "дуг": route_edges.nnz},
         {"граф": "маршрутов, свои районы", "вершин": len(idx), "дуг": Lo.nnz}])
-    tex(sizes, "t2_sizes", "lrr")
+    save_table(sizes, "t2_sizes")
     print("точек по районам:", clusters.district.value_counts().to_dict(), "| stop_id на точку:", round(clusters.n_ids.mean(), 2),
           "| направлений по районам:", home.value_counts().to_dict())
 
@@ -60,7 +60,7 @@ def task2():
         for destination_district in names: row[destination_district] = mean_transfers(from_district[:, d_all == destination_district])
         row["весь город"] = mean_transfers(from_district)
         district_rows.append(row)
-    tex(pd.DataFrame(district_rows), "t2_transfers", "lrrrr")
+    save_table(pd.DataFrame(district_rows), "t2_transfers")
     kc = ride_counts[d_src == "Колпинский"][:, np.isin(d_all, names[:2])]
     reachable = kc[np.isfinite(kc) & (kc > 0)]
     print("Колпинский → Приморский и Петроградский, число пересадок (% достижимых пар):",
@@ -87,12 +87,12 @@ def task2():
     Gr = nx.from_scipy_sparse_array(Lo, create_using=nx.DiGraph)
     bc = pd.Series(nx.betweenness_centrality(Gr)).sort_index().values
     hubs = pd.DataFrame({"направление": home.index, "район": home.values, "степень": np.asarray(Lo.sum(1)).ravel().astype(int), "посредничество": bc})
-    tex(hubs.sort_values("посредничество", ascending=False).head(8), "t2_hub_lines", "llrr", digits=3)
+    save_table(hubs.sort_values("посредничество", ascending=False).head(8), "t2_hub_lines")
     Gs = nx.from_pandas_edgelist(g_own, "from_node", "to_node", ["sec"], create_using=nx.DiGraph)
     bs = pd.Series(nx.betweenness_centrality(Gs, weight="sec")).sort_values(ascending=False).head(8)
-    tex(pd.DataFrame({"точка": clusters.name[bs.index].values, "район": clusters.district[bs.index].values,
+    save_table(pd.DataFrame({"точка": clusters.name[bs.index].values, "район": clusters.district[bs.index].values,
                       "маршрутов": [schedule.ev[schedule.ev.cluster_id == cluster_id].line.str.split("/").str[0].nunique() for cluster_id in bs.index], "посредничество": bs.values}),
-        "t2_hub_stops", "p{7cm}lrr", digits=3)
+        "t2_hub_stops")
     print("компоненты графа остановок своих районов:", sorted(len(component) for component in nx.weakly_connected_components(Gs)))
 
     # характеристика 3: что изменится, если удалить один маршрут (своя подсеть, точные пересадки)
@@ -107,10 +107,10 @@ def task2():
                      "пар без связи": int((~np.isfinite(Rc)).sum()) - base[1],
                      "рост числа пересадок": (Rc[ok].mean() - 1) - (R0[ok].mean() - 1)})
     rem = pd.DataFrame(rows)
-    rem.to_csv(RES / "t2_removal_full.csv", index=False)
-    tex(pd.concat([rem.sort_values("пар без связи", ascending=False).head(4),
+    rem.to_csv(TABLE_DIR / "t2_removal_full.csv", index=False)
+    save_table(pd.concat([rem.sort_values("пар без связи", ascending=False).head(4),
                    rem[rem["пар без связи"] == 0].sort_values("рост числа пересадок", ascending=False).head(4)]),
-        "t2_removal", "llrr", digits=4)
+        "t2_removal")
     print(f"своя подсеть: среднее число пересадок {base[0]:.3f}, недостижимых упорядоченных пар {base[1]} из {R0.size}; "
           f"маршрутов, удаление которых ничего не меняет: {((rem.iloc[:, 2] == 0) & (rem.iloc[:, 3].abs() < 1e-4)).sum()} из {len(rem)}")
 
@@ -120,40 +120,47 @@ def task2():
     walk_edges = walk_edges[walk_edges.walk_seconds > 0].assign(from_node=lambda edges: schedule.stops.cluster_id.reindex(edges.from_node).values, to_node=lambda edges: schedule.stops.cluster_id.reindex(edges.to_node).values)
     walk_edges = walk_edges[walk_edges.from_node != walk_edges.to_node].groupby(["from_node", "to_node"]).walk_seconds.min().reset_index()
     cluster_count = len(clusters)
-    travel_times = coo_matrix((np.r_[stop_edges.sec, walk_edges.walk_seconds + 1], (np.r_[stop_edges.from_node, walk_edges.from_node], np.r_[stop_edges.to_node, walk_edges.to_node])), shape=(cluster_count, cluster_count)).tocsr()
+    # Если между точками можно и ехать, и идти, пассажир выбирает более быстрый способ.
+    edges = pd.concat([stop_edges[["from_node", "to_node", "sec"]], walk_edges.rename(columns={"walk_seconds": "sec"})])
+    fastest = edges.groupby(["from_node", "to_node"], as_index=False).sec.min()
+    travel_times = coo_matrix((fastest.sec, (fastest.from_node, fastest.to_node)), shape=(cluster_count, cluster_count)).tocsr()
     tt = dijkstra(travel_times.T, indices=centre) / 60                           # до центра: граф с обращёнными дугами
     Rc = ride_counts[:, centre] - 1
     conn = pd.DataFrame({"район": names,
                          "пересадок, медиана": [int(np.median(Rc[d_src == origin_district])) for origin_district in names],
                          "точек с ≤ 1 пересадкой, %": [100 * (Rc[d_src == origin_district] <= 1).mean() for origin_district in names],
                          "без ожидания, мин": [np.median(tt[own_c][d_src == origin_district]) for origin_district in names]})
-    tex(conn, "t2_centre", "lrrr", digits=0)
+    save_table(conn, "t2_centre")
 
-    # рисунок графа маршрутов своих районов: положение вершины — центр масс остановок направления в своих районах
-    ls_all = net.line_stops(schedule).merge(schedule.stops[["lat", "lon", "district"]], left_on="stop_id", right_index=True)
-    pos = ls_all[ls_all.district != ""].groupby("line")[["lon", "lat"]].mean().reindex(home.index)
-    kind = home.index.str.extract(r"^(Тб|Тм|А)")[0].values
-    deg = np.asarray(Lo.sum(1)).ravel()
-    ii, jj = Lo.nonzero()
-    fig, axes = plt.subplots(1, 2, figsize=(7.2, 3.3))
-    for ax, (title, sel) in zip(axes, [("Приморский и Петроградский", home.values != "Колпинский"),
-                                     ("Колпинский", home.values == "Колпинский")]):
-        visible_edges = sel[ii] & sel[jj]
-        ax.plot(np.c_[pos.lon.values[ii[visible_edges]], pos.lon.values[jj[visible_edges]]].T, np.c_[pos.lat.values[ii[visible_edges]], pos.lat.values[jj[visible_edges]]].T, color="#b9b8b2", lw=0.2, alpha=0.25, zorder=1)
-        for mode, col, lab in [("А", BLUE, "автобус"), ("Тб", ORANGE, "троллейбус"), ("Тм", AQUA, "трамвай")]:
-            visible_lines = sel & (kind == mode)
-            ax.scatter(pos.lon[visible_lines], pos.lat[visible_lines], s=4 + deg[visible_lines] * 0.5, color=col, edgecolor="white", linewidth=0.5, zorder=2, label=lab)
-        top = pd.Series(bc * sel, home.index.str.split("/").str[0]).groupby(level=0).max().nlargest(3)
-        for label_number, (route, _) in enumerate(top.items()):                 # подписи: три маршрута с наибольшим посредничеством
-            label_index = int(np.flatnonzero(sel & (home.index.str.split("/").str[0] == route))[0])
-            ax.annotate(route, (pos.lon.iloc[label_index], pos.lat.iloc[label_index]), xytext=(18, 14 - 16 * label_number), textcoords="offset points", fontsize=7, color=INK,
-                        arrowprops={"arrowstyle": "-", "color": INK, "lw": 0.6}, bbox={"fc": "white", "ec": "none", "pad": 1})
-        print(f"рисунок: {title}: {sel.sum()} направлений, {int(visible_edges.sum())} дуг внутри, {int((sel[ii] & ~sel[jj]).sum())} дуг в другую часть")
-        ax.set_title(f"{title}: {sel.sum()}", fontsize=8, color=INK, loc="left")
-        ax.set_aspect(1 / np.cos(np.deg2rad(59.9)), adjustable="datalim")
-        ax.grid(False)
-        ax.set_xticks([]), ax.set_yticks([])
-        for sp in ax.spines.values():
-            sp.set_visible(False)
-    fig.legend(*axes[0].get_legend_handles_labels(), loc="lower center", ncol=3, fontsize=7, markerscale=0.8)
+    # Матрица показывает каждую направленную дугу; справа те же дуги подсчитаны по районам.
+    district_order = [np.flatnonzero(home.values == name) for name in DISTRICT_NAMES]
+    ordered = np.concatenate(district_order)
+    boundaries = np.cumsum([0] + [len(group) for group in district_order])
+    centers = (boundaries[:-1] + boundaries[1:] - 1) / 2
+    from matplotlib.colors import ListedColormap
+    fig, (network, totals) = plt.subplots(1, 2, figsize=(9.4, 3.8), gridspec_kw={"width_ratios": [1.1, 1]})
+    fig.subplots_adjust(left=.14, right=.97, top=.80, bottom=.22, wspace=.62)
+    network.imshow(Lo[ordered][:, ordered].toarray() > 0, cmap=ListedColormap(["#f3f5f6", "#176080"]), interpolation="nearest")
+    for border in boundaries[1:-1] - .5:
+        network.axhline(border, color="black", lw=.8)
+        network.axvline(border, color="black", lw=.8)
+    counts = np.array([[Lo[source][:, target].nnz for target in district_order] for source in district_order])
+    totals.imshow(counts, cmap="Blues", vmin=0)
+    for row, counts_from in enumerate(counts):
+        for column, count in enumerate(counts_from):
+            totals.text(column, row, f"{count:,}".replace(",", " "), ha="center", va="center",
+                        fontsize=13, color="white" if count > counts.max() * .55 else INK)
+    for axis, ticks, title in [(network, centers, f"Направления трёх районов ({len(home)})"), (totals, range(3), "Число возможных пересадок между направлениями")]:
+        axis.set_xticks(ticks, ["Прим.", "Петр.", "Колп."])
+        axis.set_yticks(ticks, DISTRICT_NAMES, fontsize=8)
+        axis.set_title(title, fontsize=9, pad=9)
+        axis.set_xlabel("На какое направление")
+        axis.grid(False)
+    network.set_ylabel("С какого направления")
+    fig.suptitle("Где можно пересесть с одного направления на другое", fontweight="bold", fontsize=13)
+    anchor = int(np.argmax(np.asarray(Lo.sum(axis=1)).ravel()))
+    neighbors = [home.index[index] for index in Lo[anchor].indices if home.index[index].split("/")[0] != home.index[anchor].split("/")[0]]
+    example = f"Например, {home.index[anchor]} → {neighbors[0]}. " if neighbors else ""
+    fig.text(.05,.015,"Одна синяя клетка слева — одна возможная пересадка при переходе до 300 м. " + example +
+             "\nРайон направления определён по остановкам. Числа справа — количество синих клеток в каждом блоке.", fontsize=8)
     save(fig, "f2_route_graph")

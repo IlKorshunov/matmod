@@ -6,8 +6,8 @@ import pandas as pd
 from gtfs.analysis import metrics
 from gtfs.analysis import net
 
-from gtfs.config import RES, SECONDS_PER_HOUR, AM, JCAP
-from gtfs.output import INK, BLUE, ORANGE, plt, tex, save
+from gtfs.config import TABLE_DIR, SECONDS_PER_HOUR, AM, JCAP
+from gtfs.output import INK, BLUE, ORANGE, plt, save_table, save
 from gtfs.schedule import sched, point, ids
 
 
@@ -84,42 +84,47 @@ def task5():
                          "ожидание на пересадке, мин": metrics.mean_over_passengers(transfer_options.dep, transfer_options.arr, transfer_options.wait, window_start, window_end) / 60, "σ главной связки": sigma})
             if slack == 300:
                 keep[label] = (direct_options, transfer_options)
+                # Разрешаем пересесть и на направление, которым из начальной точки можно ехать прямо.
+                all_transfers = net.one_transfer(schedule, origin_stops, destination_stops, slack, walk) if direct_lines else transfer_options
+                unrestricted_time = metrics.mean_time(all_transfers.dep, all_transfers.arr, window_start, window_end, JCAP) / 60
                 fin, _ = metrics.connect(leg1.dep, leg1.arr, leg2.dep, leg2.arr, gap)
                 ride1 = metrics.mean_over_passengers(leg1.dep, fin, leg1.arr.values - leg1.dep.values, window_start, window_end)
                 ride2 = (leg2.arr - leg2.dep)[(leg2.dep >= window_start + ride1 + gap) & (leg2.dep < window_end + ride1 + gap)].mean()
                 naive = metrics.mean_wait(leg1.dep, window_start, window_end) + ride1 + gap + metrics.mean_wait(leg2.dep, window_start + ride1 + gap, window_end + ride1 + gap) + ride2
-                rows.append({"пара": label, "прямых рейсов/ч": ((direct_options.dep >= window_start) & (direct_options.dep < window_end)).sum() / 3, "EJ прямо": ej_d, "EJ с пересадкой": ej_t,
+                rows.append({"пара": label, "прямых рейсов/ч": ((direct_options.dep >= window_start) & (direct_options.dep < window_end)).sum() / 3, "EJ прямо": ej_d, "EJ с пересадкой": ej_t, "EJ без запрета": unrestricted_time,
                              "EJ лучшего из двух": best, "J90 лучшего": metrics.quantile_time(np.r_[direct_options.dep, transfer_options.dep], np.r_[direct_options.arr, transfer_options.arr], window_start, window_end, 0.9, JCAP) / 60,
                              "пересадка быстрее, % времени": sens[-1]["пересадка быстрее, % времени"]})
                 links.append({"пара": label, "связок": n_links, "главная связка": f"{l1.split('/')[0]} → {l2.split('/')[0]}, {schedule.stops.name[via].title()[:24]}",
                               "её доля, %": 100 * main_share, "сумма средних": naive / 60, "факт": metrics.mean_time(leg1.dep, fin, window_start, window_end, JCAP) / 60, "σ": sigma})
-    tex(pd.DataFrame(rows), "t5_pairs", "p{6.3cm}rrrrrr", digits={"пересадка быстрее, % времени": 0, "прямых рейсов/ч": 1, "EJ прямо": 1, "EJ с пересадкой": 1, "EJ лучшего из двух": 1, "J90 лучшего": 1})
-    tex(pd.DataFrame(links), "t5_links", "p{5.6cm}rp{5.2cm}rrrr", digits={"σ": 2, "её доля, %": 0, "сумма средних": 1, "факт": 1})
+    save_table(pd.DataFrame(rows), "t5_pairs")
+    save_table(pd.DataFrame(links), "t5_links")
     sens = pd.DataFrame(sens)
-    sens.to_csv(RES / "t5_slack_long.csv", index=False)
+    sens.to_csv(TABLE_DIR / "t5_slack_long.csv", index=False)
     wide = sens.pivot(index="пара", columns="запас, мин", values=["EJ с пересадкой, мин", "пересадка быстрее, % времени", "σ главной связки"]).loc[list(keep)]
     wide.columns = [f"{ {'EJ с пересадкой, мин': 'EJ', 'пересадка быстрее, % времени': 'быстрее, %', 'σ главной связки': 'σ'}[indicator]} ({mm})" for indicator, mm in wide.columns]
-    tex(wide.reset_index(), "t5_slack", "p{5.6cm}" + "r" * 9, digits={column: 2 if column.startswith("σ") else 0 if column.startswith("быстрее") else 1 for column in wide.columns})
+    save_table(wide.reset_index(), "t5_slack")
 
     # рисунок: время в пути в зависимости от момента выхода, по часам суток
-    fig, axes = plt.subplots(1, 2, figsize=(7.2, 2.6))
+    fig, axes = plt.subplots(1, 2, figsize=(9.6, 3.5))
     hours = np.arange(6, 23)
     for ax, label in zip(axes, [list(keep)[example_index] for example_index in JOURNEY_EXAMPLES]):
         direct_options, transfer_options = keep[label]
         passenger_times = np.arange(6 * SECONDS_PER_HOUR, 23 * SECONDS_PER_HOUR, 60.0)
         dep, arr, _ = metrics.pareto(transfer_options.dep, transfer_options.arr)
-        ax.plot(passenger_times / SECONDS_PER_HOUR, (np.r_[arr, np.nan][np.searchsorted(dep, passenger_times)] - passenger_times) / 60, color="#b9b8b2", lw=0.5, zorder=1)
+        ax.plot(passenger_times / SECONDS_PER_HOUR, (np.r_[arr, np.nan][np.searchsorted(dep, passenger_times)] - passenger_times) / 60, color="#99978e", lw=0.7, zorder=1, label="С пересадкой, при выходе в эту минуту")
         options = [(transfer_options, BLUE, "с пересадкой")]
         if not direct_options.empty:
             options = [(direct_options, ORANGE, "прямой маршрут"), *options, (pd.concat([direct_options, transfer_options]), INK, "лучший из двух")]
         for options, col, lab in options:
             hourly_means = [metrics.mean_time(options.dep, options.arr, hour * SECONDS_PER_HOUR, (hour + 1) * SECONDS_PER_HOUR, JCAP) / 60 for hour in hours]
-            ax.plot(np.r_[hours, 23], np.r_[hourly_means, hourly_means[-1]], color=col, drawstyle="steps-post", lw=1.0 if col == INK else 1.6, ls=":" if col == INK else "-", label=lab)
+            ax.plot(np.r_[hours, 23], np.r_[hourly_means, hourly_means[-1]], color=col, drawstyle="steps-post", lw=1.0 if col == INK else 1.6, ls=":" if col == INK else "-", label=lab + " (среднее за час)")
         ax.set_title(label, fontsize=8, color=INK, loc="left")
         ax.set_xlabel("момент выхода на остановку, ч")
         ax.set_xlim(6, 23), ax.set_xticks([6, 9, 12, 15, 18, 21])
-        ymax = max(ln.get_ydata()[np.isfinite(ln.get_ydata())].max() for ln in ax.lines[1:])
-        ax.set_ylim(0, ymax * 1.15)
+        ax.set_ylim(bottom=0)
     axes[0].set_ylabel("время до прибытия, мин")
-    fig.legend(*axes[0].get_legend_handles_labels(), loc="upper center", ncol=3, fontsize=7, bbox_to_anchor=(0.5, 1.06))
+    fig.suptitle("Сколько займёт поездка при разном времени выхода", fontsize=13, fontweight="bold")
+    fig.subplots_adjust(top=.68, bottom=.19, wspace=.23)
+    fig.legend(*axes[0].get_legend_handles_labels(), loc="upper center", ncol=2, fontsize=8, bbox_to_anchor=(.5,.92))
+    fig.text(.06,.015,"Вниз по серой линии — до того же отправления осталось меньше ждать. Скачок вверх — прежний рейс уже ушёл.", fontsize=8)
     save(fig, "f5_journeys")

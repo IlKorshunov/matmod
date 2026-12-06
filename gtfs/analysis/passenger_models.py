@@ -25,11 +25,6 @@ def gaussian_mass(left, right, centres, sigma):
 
 def compare_arrivals(times, window_start, window_end, share=DEFAULT_SHARE, lead=DEFAULT_LEAD, sigma=DEFAULT_SIGMA, cap=metrics.CAP) -> ArrivalComparison:
     times = np.sort(times)
-    if not np.isfinite([window_start, window_end, share, lead, sigma, cap]).all() or not np.isfinite(times).all():
-        raise ValueError("Времена и параметры модели должны быть конечными")
-    if window_start >= window_end or not 0 <= share <= 1 or lead < 0 or sigma <= 0 or cap <= 0:
-        raise ValueError("Нужны window_start < window_end, 0 ≤ доля ≤ 1, опережение ≥ 0, разброс и потолок > 0")
-
     uniform_mean = metrics.mean_wait(times, window_start, window_end, cap)
     uniform_w90 = metrics.wait_quantile(times, window_start, window_end, cap=cap)
     eta = metrics.efficiency(times, window_start, window_end)

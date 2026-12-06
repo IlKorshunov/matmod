@@ -25,7 +25,6 @@ def read_table(connection, query, parameters=()) -> pd.DataFrame:
 
 def active_services(connection, day: dt.date, calendar: str = "open_end") -> set[str]:
     """Дни недели и исключения из SQL. strict учитывает обе даты, pattern — только неделю."""
-    if calendar not in {"strict", "open_end", "pattern"}: raise ValueError(calendar)
     result = connection.execute("""
         (SELECT service_id FROM lab.calendar
          WHERE get_bit(week_mask, %s) = 1 AND (%s = 'pattern' OR start_date <= %s)

@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Таблицы исследования транспорта</title>
+<style>
+*{box-sizing:border-box}body{font:16px/1.5 "PT Sans",Arial,sans-serif;color:#19313c;margin:3rem auto;padding:0 4vw;max-width:1500px}h1{font-size:clamp(24px,4vw,36px);margin:0 0 1rem}label{display:inline-grid;gap:.2rem;margin:0 1rem 1rem 0}select,input,button{font:inherit;padding:.45rem;max-width:83vw}a{color:#11665f}.scroll{overflow:auto}table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}th,td{text-align:left;padding:.55rem .8rem;border-bottom:1px solid #dfe7ea;vertical-align:top}th{background:#e8f2f1;min-width:5rem}th:first-child{min-width:10rem}tr:nth-child(even){background:#f8fafb}footer{display:flex;align-items:center;gap:1em;margin-top:1rem}#note{max-width:85ch}
+</style>
+<h1>Таблицы исследования транспорта</h1>
+<label>Таблица<select id="table"></select></label><label>Найти в строках<input type="search" id="query"></label><a id="download" download>Скачать полный CSV</a>
+<p id="note"></p><div class="scroll"><table><thead></thead><tbody></tbody></table></div>
+<footer><button id="prev">Назад</button><span id="status" aria-live="polite"></span><button id="next">Дальше</button></footer>
+<script id="data" type="application/json">TABLES_JSON</script>
+<script>
+const catalog=JSON.parse(document.querySelector("#data").textContent);
+const selector=document.querySelector("#table"), query=document.querySelector("#query");
+for(const [name,table] of Object.entries(catalog)) selector.add(new Option(name.slice(1,2)+" · "+table.title,name));
+const notes={
+t1_policies:"Каждая строка — отдельный способ прочитать календарь и интервалы. Сравните число рейсов и среднее ожидание троллейбуса № 22 (EW, минуты) при разных правилах.",
+t1_problems:"До — число записей исходного фида, удовлетворяющих условию. После — число таких записей в очищенной базе. Единица подсчёта указана в строке.",
+t1_problems_full:"Число записей относится к исходному фиду. Среди наблюдений есть допустимые свойства расписания, например прибытие после полуночи.",
+t4_stops:"Цель — остановочная точка, куда можно доехать без пересадки. S1 — среднее ожидание посадки в минутах. S2 — средняя равномерность отправлений к этим целям (1 при равных интервалах).",
+t4_weights:"Утро буднего дня. В сценарии цель с пометкой «СТ. МЕТРО» в названии получает вес 2, остальные — 1. Веса нормируются для каждой точки отправления. Это сценарий спроса.",
+t5_pairs:"EJ — среднее время от появления пассажира до прибытия, в минутах. «Без запрета» разрешает второе плечо и на направлениях, доступных напрямую. J90 — время, которого достаточно для 90% моментов выхода."
+};
+let page=0;
+function render(reset=false){
+  if(reset) page=0;
+  const name=selector.value, table=catalog[name], search=query.value.trim().toLocaleLowerCase("ru");
+  const matches=table.rows.filter(row=>row.some(value=>value.toLocaleLowerCase("ru").includes(search)));
+  document.querySelector("#note").textContent=notes[name]||"";
+  document.querySelector("#download").href=name+".csv";
+  function cells(values,tag){const row=document.createElement("tr"); for(const value of values){const cell=document.createElement(tag);cell.textContent=value;row.append(cell)}return row}
+  const labels={"политика":"Как читаем фид","рейсов 02.11":"Рейсов 2 ноября","рейсов 16.11":"Рейсов 16 ноября",
+    "EW Тб22/0 02.11, мин":"Ожидание № 22, 2 ноября (мин)","EW Тб22/0 16.11, мин":"Ожидание № 22, 16 ноября (мин)",
+    "η Тб22/0 16.11":"Равномерность № 22, 16 ноября","c":"Код точки","district":"Район","name":"Название","lat":"Широта","lon":"Долгота"};
+  document.querySelector("thead").replaceChildren(cells(table.header.map(column=>labels[column]||column),"th"));
+  document.querySelector("tbody").replaceChildren(...matches.slice(page*25,(page+1)*25).map(row=>cells(row,"td")));
+  document.querySelector("#status").textContent=matches.length?(page*25+1)+"–"+Math.min((page+1)*25,matches.length)+" из "+matches.length:"Совпадений нет";
+  document.querySelector("#prev").disabled=page===0;document.querySelector("#next").disabled=(page+1)*25>=matches.length;
+}
+selector.onchange=()=>{query.value="";render(true)};query.oninput=()=>render(true);
+document.querySelector("#prev").onclick=()=>{page--;render()};document.querySelector("#next").onclick=()=>{page++;render()};
+if(catalog[location.hash.slice(1)]) selector.value=location.hash.slice(1);
+render();
+</script></html>

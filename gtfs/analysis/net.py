@@ -1,3 +1,4 @@
+"""Остановочные точки, графы маршрутов и поездки по расписанию."""
 from __future__ import annotations
 
 import json
@@ -11,60 +12,86 @@ from scipy.spatial import cKDTree
 
 from .metrics import efficiency, mean_wait
 
-R_NAME = 150     # м: остановки с одинаковым названием ближе R_NAME — одна точка для пассажира
-R_WALK = 300     # м: пешком между остановками при пересадке
-WALK_SPM = 1.0   # с на метр по прямой: 4.7 км/ч и коэффициент непрямолинейности 1.3
+R_NAME = 150     # Максимальное расстояние между одноимёнными площадками в паре (м).
+R_WALK = 300     # Максимальный пеший переход при пересадке (м по прямой).
+WALK_SPM = 1.0   # Секунд на метр по прямой при скорости 4.7 км/ч и поправке на обход 1.3.
 
 
 def xy(lat, lon) -> np.ndarray:
-    return 6371000 * np.c_[np.cos(np.deg2rad(59.9)) * np.deg2rad(lon), np.deg2rad(lat)]
+    """Переводит широту и долготу в метры на широте Петербурга."""
+    earth_radius_m = 6_371_000
+    longitude_scale = np.cos(np.deg2rad(59.9))
+    return earth_radius_m * np.c_[longitude_scale * np.deg2rad(lon), np.deg2rad(lat)]
 
 
 def near_pairs(stops: pd.DataFrame, radius_m: float) -> pd.DataFrame:
-    """Все пары остановок ближе radius_m метров (в обе стороны, без пар «сама с собой»): from_node, to_node, distance_m."""
+    """Возвращает пары разных площадок в радиусе radius_m и расстояние в метрах в обе стороны."""
     coordinates = xy(stops.lat, stops.lon)
-    ij = cKDTree(coordinates).query_pairs(radius_m, output_type="ndarray")
-    distances = np.hypot(*(coordinates[ij[:, 0]] - coordinates[ij[:, 1]]).T)
-    ids = stops.index.values
-    return pd.DataFrame({"from_node": np.r_[ids[ij[:, 0]], ids[ij[:, 1]]], "to_node": np.r_[ids[ij[:, 1]], ids[ij[:, 0]]], "distance_m": np.r_[distances, distances]})
+    first, second = cKDTree(coordinates).query_pairs(radius_m, output_type="ndarray").T
+    east_west, north_south = (coordinates[first] - coordinates[second]).T
+    distances = np.hypot(east_west, north_south)
+    stop_ids = stops.index.values
+    return pd.DataFrame({
+        "from_node": np.r_[stop_ids[first], stop_ids[second]],
+        "to_node": np.r_[stop_ids[second], stop_ids[first]],
+        "distance_m": np.r_[distances, distances],
+    })
 
 
 def add_clusters(schedule, districts_path=None, r_name: float = R_NAME) -> pd.DataFrame:
-    """Правило объединения: компоненты связности графа «одинаковое нормализованное название и расстояние <= r_name».
-    Добавляет schedule.stops.cluster_id, schedule.ev.cluster_id, schedule.stops.district; возвращает таблицу точек (кластеров)."""
-    st = schedule.stops = schedule.stops.loc[schedule.stops.index.isin(schedule.ev.stop_id)].copy()
-    nearby_pairs = near_pairs(st, r_name)
-    nearby_pairs = nearby_pairs[st.name.reindex(nearby_pairs.from_node).values == st.name.reindex(nearby_pairs.to_node).values]
-    pos = pd.Series(np.arange(len(st)), st.index)
-    adjacency = coo_matrix((np.ones(len(nearby_pairs)), (pos[nearby_pairs.from_node], pos[nearby_pairs.to_node])), shape=(len(st),) * 2)
-    st["cluster_id"] = connected_components(adjacency, directed=False)[1]
-    st["district"] = ""
+    """Объединяет одноимённые площадки, связанные цепочкой пар на расстоянии до r_name метров.
+    Записывает 'cluster_id' в остановки и события расписания и возвращает таблицу групп.
+    """
+    used = schedule.stops.index.isin(schedule.ev.stop_id)
+    stops = schedule.stops.loc[used].copy()
+    schedule.stops = stops
+    pairs = near_pairs(stops, r_name)
+    same_name = stops.name.reindex(pairs.from_node).values == stops.name.reindex(pairs.to_node).values
+    pairs = pairs[same_name]
+    position = pd.Series(np.arange(len(stops)), index=stops.index)
+    endpoints = (position[pairs.from_node], position[pairs.to_node])
+    adjacency = coo_matrix((np.ones(len(pairs)), endpoints), shape=(len(stops), len(stops)))
+    stops["cluster_id"] = connected_components(adjacency, directed=False)[1]
+
+    stops["district"] = ""
     if districts_path:
-        for district_feature in json.load(open(districts_path, encoding="utf-8"))["features"]:
-            inside = Polygon(np.array(district_feature["geometry"]["coordinates"][0])).contains_points(np.c_[st.lon, st.lat])
-            st.loc[inside, "district"] = district_feature["properties"]["name"]
-    schedule.ev["cluster_id"] = st.cluster_id.reindex(schedule.ev.stop_id).values
-    return st.groupby("cluster_id").agg(name=("name", "first"), lat=("lat", "mean"), lon=("lon", "mean"),
-                               district=("district", "first"), n_ids=("name", "size"))
+        with open(districts_path, encoding="utf-8") as geojson:
+            districts = json.load(geojson)["features"]
+        stop_coordinates = np.c_[stops.lon, stops.lat]
+        for district in districts:
+            boundary = Polygon(np.array(district["geometry"]["coordinates"][0]))
+            stops.loc[boundary.contains_points(stop_coordinates), "district"] = district["properties"]["name"]
+
+    schedule.ev["cluster_id"] = stops.cluster_id.reindex(schedule.ev.stop_id).values
+    return stops.groupby("cluster_id").agg(
+        name=("name", "first"), lat=("lat", "mean"), lon=("lon", "mean"),
+        district=("district", "first"), n_ids=("name", "size"),
+    )
 
 
 def stop_graph(schedule) -> pd.DataFrame:
-    """Граф остановок: дуга u -> v для каждой пары соседних точек рейса; вес — медианное время по расписанию."""
+    """Соединяет соседние точки одного рейса. Вес ребра равен медиане времени в пути (с)."""
     events = schedule.ev
-    nxt = events.trip_id.eq(events.trip_id.shift(-1)).values
-    segments = pd.DataFrame({"from_node": events.cluster_id.values[:-1], "to_node": events.cluster_id.values[1:], "sec": events.arr.values[1:] - events.dep.values[:-1],
-                      "line": events.line.values[:-1]})[nxt[:-1]]
-    segments = segments[segments.from_node != segments.to_node]
-    return segments.groupby(["from_node", "to_node"]).agg(sec=("sec", "median"), trips=("sec", "size"), lines=("line", "nunique")).reset_index()
+    same_trip = events.trip_id.eq(events.trip_id.shift(-1)).values[:-1]
+    segments = pd.DataFrame({
+        "from_node": events.cluster_id.values[:-1],
+        "to_node": events.cluster_id.values[1:],
+        "sec": events.arr.values[1:] - events.dep.values[:-1],
+        "line": events.line.values[:-1],
+    })
+    segments = segments[same_trip & (segments.from_node != segments.to_node)]
+    return segments.groupby(["from_node", "to_node"]).agg(
+        sec=("sec", "median"), trips=("sec", "size"), lines=("line", "nunique"),
+    ).reset_index()
 
 
 def line_stops(schedule) -> pd.DataFrame:
-    """Порядок остановок каждого направления: line, stop_id, cluster_id, seq (объединение по всем рейсам направления)."""
+    """Собирает площадки и их позиции по всем рейсам каждого направления."""
     return schedule.ev.drop_duplicates(["line", "stop_id", "seq"])[["line", "stop_id", "cluster_id", "seq"]]
 
 
 def _walk_matrix(pairs, position, size):
-    """Двусторонняя матрица ходьбы с диагональю для пересадки на месте."""
+    """Матрица N задаёт пешие переходы в обе стороны. Диагональ разрешает пересадку на месте."""
     diagonal = np.arange(size)
     row = np.r_[position.reindex(pairs.from_node).values, diagonal]
     col = np.r_[position.reindex(pairs.to_node).values, diagonal]
@@ -72,118 +99,195 @@ def _walk_matrix(pairs, position, size):
 
 
 def route_graph(schedule, r_walk: float = R_WALK):
-    """Граф маршрутов (двойственный): дуга l1 -> l2, если с l1 можно выйти (не на первой остановке) и в пределах
-    r_walk метров сесть на l2 (не на последней). Матрично: L = Aᵀ·N·B > 0, где A, B — инцидентности
-    «остановка × направление» для высадки и посадки, N — «пешком не дальше r_walk»."""
-    ls = line_stops(schedule)
-    lines, stops = np.sort(ls.line.unique()), schedule.stops.index.values
-    li, si = pd.Series(np.arange(len(lines)), lines), pd.Series(np.arange(len(stops)), stops)
-    edge = ls.groupby("line").seq.agg(["min", "max"]).reindex(ls.line)
+    """Граф направлений: L = (A.T @ N @ B) > 0.
+    Строки A и B - площадки, столбцы - направления. A разрешает высадку после первой позиции,
+    B - посадку до последней. N связывает площадки в пределах r_walk метров, включая переход на месте.
+    Дуга из одного направления в другое означает, что есть место для пересадки. Время стыка проверяется отдельно.
+    """
+    positions = line_stops(schedule)
+    lines = np.sort(positions.line.unique())
+    stops = schedule.stops.index
+    line_index = pd.Series(np.arange(len(lines)), index=lines)
+    stop_index = pd.Series(np.arange(len(stops)), index=stops)
+    sequence = positions.groupby("line").seq
 
-    def inc(mask):
-        eligible_stops = ls[mask]
-        return csr_matrix((np.ones(len(eligible_stops)), (si[eligible_stops.stop_id], li[eligible_stops.line])), shape=(len(stops), len(lines)))
+    def stop_line_matrix(mask):
+        selected = positions[mask]
+        indices = (stop_index[selected.stop_id], line_index[selected.line])
+        return csr_matrix((np.ones(len(selected)), indices), shape=(len(stops), len(lines)))
 
-    alighting, boarding = inc(ls.seq.values > edge["min"].values), inc(ls.seq.values < edge["max"].values)
-    nearby_pairs = near_pairs(schedule.stops, r_walk) if r_walk > 0 else pd.DataFrame({"from_node": [], "to_node": []})
-    walking = _walk_matrix(nearby_pairs, si, len(stops))
+    # Высадка возможна после первой позиции, посадка - до последней.
+    alighting = stop_line_matrix(positions.seq > sequence.transform("min"))
+    boarding = stop_line_matrix(positions.seq < sequence.transform("max"))
+    pairs = near_pairs(schedule.stops, r_walk) if r_walk > 0 else pd.DataFrame(columns=["from_node", "to_node"])
+    walking = _walk_matrix(pairs, stop_index, len(stops))
+
+    # Положительный элемент означает, что можно выйти, перейти и сесть на другое направление.
     route_edges = ((alighting.T @ walking @ boarding) > 0).astype(np.int8).tolil()
     route_edges.setdiag(0)
     return lines, route_edges.tocsr()
 
 
 def rides(schedule, sources, r_walk: float = R_WALK) -> np.ndarray:
-    """Точное минимальное число поездок от точек sources до всех точек с учётом порядка остановок
-    (число пересадок = число поездок - 1). Q[u, v] = 1, если какое-то направление проходит u раньше v;
-    N — пеший переход между поездками. Поездка из k плеч существует, если (Q·N)^(k-1)·Q[u, v] > 0."""
-    ls = line_stops(schedule)
-    ordered_pairs = ls.merge(ls, on="line", suffixes=("", "_b"))
-    ordered_pairs = ordered_pairs[ordered_pairs.seq < ordered_pairs.seq_b][["cluster_id", "cluster_id_b"]].drop_duplicates()
+    """Минимальное число поездок от каждой точки sources до всех точек с учётом порядка остановок.
+    Q[u, v] = 1, если в одном направлении точка u встречается раньше v. N задаёт пешие переходы между точками.
+    Путь из k плеч существует, если ((Q @ N)^(k-1) @ Q)[u, v] > 0. Первые k-1 плеч заканчиваются
+    переходом к следующей посадке, последнее плечо довозит до цели. Для разных достижимых точек
+    число пересадок равно минимальному числу плеч минус один.
+    """
+    positions = line_stops(schedule)
+    ordered_pairs = positions.merge(positions, on="line", suffixes=("", "_b"))
+    ordered_pairs = ordered_pairs.loc[ordered_pairs.seq < ordered_pairs.seq_b, ["cluster_id", "cluster_id_b"]].drop_duplicates()
     cluster_count = int(schedule.stops.cluster_id.max()) + 1
-    direct_rides = csr_matrix((np.ones(len(ordered_pairs)), (ordered_pairs.cluster_id, ordered_pairs.cluster_id_b)), shape=(cluster_count, cluster_count))
-    nearby_pairs, stop_clusters = near_pairs(schedule.stops, r_walk), schedule.stops.cluster_id
-    walking = _walk_matrix(nearby_pairs, stop_clusters, cluster_count)
-    ride_counts = shortest_path(((direct_rides @ walking) > 0).astype(np.int8), method="D", unweighted=True, indices=sources)
-    Qc, out = direct_rides.tocsc(), np.full(ride_counts.shape, np.inf)
-    for destination in range(cluster_count):                                            # последнее плечо без пешего перехода
-        predecessors = Qc.indices[Qc.indptr[destination]:Qc.indptr[destination + 1]]
-        if len(predecessors):
-            out[:, destination] = 1 + ride_counts[:, predecessors].min(axis=1)
-    out[np.arange(len(sources)), sources] = 0
-    return out
+    endpoints = (ordered_pairs.cluster_id, ordered_pairs.cluster_id_b)
+    direct_rides = csr_matrix((np.ones(len(ordered_pairs)), endpoints), shape=(cluster_count, cluster_count))
+
+    # Один шаг поиска включает поездку и переход к месту следующей посадки.
+    nearby_pairs = near_pairs(schedule.stops, r_walk)
+    walking = _walk_matrix(nearby_pairs, schedule.stops.cluster_id, cluster_count)
+    ride_then_walk = ((direct_rides @ walking) > 0).astype(np.int8)
+    ride_counts = shortest_path(ride_then_walk, method="D", unweighted=True, indices=sources)
+
+    # Последнее плечо должно довезти до цели. Ходьба после него не входит в путь.
+    rides_by_destination = direct_rides.tocsc()
+    minimum_rides = np.full(ride_counts.shape, np.inf)
+    for destination in range(cluster_count):
+        start, end = rides_by_destination.indptr[destination:destination + 2]
+        last_boarding_points = rides_by_destination.indices[start:end]
+        if len(last_boarding_points):
+            minimum_rides[:, destination] = 1 + ride_counts[:, last_boarding_points].min(axis=1)
+    minimum_rides[np.arange(len(sources)), sources] = 0
+    return minimum_rides
 
 
-# ---------------------------------------------------------------- поездки по расписанию
 def later(schedule, rows, back: bool = False):
-    """Пары номеров событий (i, j): i из rows, j — все более поздние (back=True — более ранние) события того же рейса.
-    События в schedule.ev упорядочены по (рейс, seq), поэтому это чистая индексная арифметика без соединений таблиц."""
+    """Для каждой строки возвращает пары с последующими событиями того же рейса.
+    При back=True берёт предыдущие события. Строки расписания упорядочены по рейсу и позиции.
+    """
     if not hasattr(schedule, "_end"):
-        last = schedule.ev["last"].values
-        first = np.r_[True, last[:-1]]
-        schedule._end = np.flatnonzero(last)[np.cumsum(last) - last]
-        schedule._start = np.flatnonzero(first)[np.cumsum(first) - 1]
+        trip_ends = np.flatnonzero(schedule.ev["last"].values)
+        trip_lengths = np.diff(trip_ends, prepend=-1)
+        trip_starts = trip_ends + 1 - trip_lengths
+        schedule._end = np.repeat(trip_ends, trip_lengths)
+        schedule._start = np.repeat(trip_starts, trip_lengths)
+
     rows = np.asarray(rows)
-    match_counts = (rows - schedule._start[rows]) if back else (schedule._end[rows] - rows)
+    match_counts = rows - schedule._start[rows] if back else schedule._end[rows] - rows
     source_rows = np.repeat(rows, match_counts)
-    offsets = np.arange(match_counts.sum()) - np.repeat(np.cumsum(match_counts) - match_counts, match_counts) + 1
-    return source_rows, (source_rows - offsets if back else source_rows + offsets)
+    # Для каждой исходной строки отсчитываем соседей заново: 1, 2, ...
+    group_starts = np.cumsum(match_counts) - match_counts
+    offsets = np.arange(match_counts.sum()) - np.repeat(group_starts, match_counts) + 1
+    matched_rows = source_rows - offsets if back else source_rows + offsets
+    return source_rows, matched_rows
 
 
 def direct(schedule, origin_stops, destination_stops) -> pd.DataFrame:
-    """Прямые поездки из точки A в точку B (множества stop_id): по строке на рейс — dep из A, arr в B, line."""
+    """Для каждого прямого рейса выбирает самое раннее прибытие к цели."""
     events = schedule.ev
-    boarding_rows, alighting_rows = later(schedule, np.flatnonzero(events.stop_id.isin(origin_stops).values & ~events["last"].values))
-    ok = events.stop_id.isin(destination_stops).values[alighting_rows]
-    journeys = pd.DataFrame({"trip_id": events.trip_id.values[boarding_rows[ok]], "line": events.line.values[boarding_rows[ok]], "dep": events.dep.values[boarding_rows[ok]], "arr": events.arr.values[alighting_rows[ok]]})
-    return journeys.sort_values(["arr", "dep"], ascending=[True, False]).drop_duplicates("trip_id").sort_values("dep", ignore_index=True)
+    can_board = events.stop_id.isin(origin_stops) & ~events["last"]
+    boarding_rows, alighting_rows = later(schedule, np.flatnonzero(can_board))
+    at_destination = events.stop_id.isin(destination_stops).values[alighting_rows]
+    boarding_rows = boarding_rows[at_destination]
+    alighting_rows = alighting_rows[at_destination]
+    journeys = pd.DataFrame({
+        "trip_id": events.trip_id.values[boarding_rows], "line": events.line.values[boarding_rows],
+        "dep": events.dep.values[boarding_rows], "arr": events.arr.values[alighting_rows],
+    })
+    by_arrival = journeys.sort_values(["arr", "dep"], ascending=[True, False])
+    return by_arrival.drop_duplicates("trip_id").sort_values("dep", ignore_index=True)
 
 
 def walk_table(schedule, r_walk: float = R_WALK) -> pd.DataFrame:
-    """Пешие переходы при пересадке: from_node, to_node, walk_seconds (секунды); остановка сама с собой — 0 с."""
+    """Возвращает время перехода между площадками в секундах. Пересадка на месте занимает 0 секунд."""
     nearby_pairs = near_pairs(schedule.stops, r_walk)
-    same = pd.DataFrame({"from_node": schedule.stops.index, "to_node": schedule.stops.index, "distance_m": 0.0})
-    return pd.concat([nearby_pairs, same], ignore_index=True).assign(walk_seconds=lambda pairs: pairs.distance_m * WALK_SPM)[["from_node", "to_node", "walk_seconds"]]
+    same_stop = pd.DataFrame({"from_node": schedule.stops.index, "to_node": schedule.stops.index, "distance_m": 0.0})
+    walks = pd.concat([nearby_pairs, same_stop], ignore_index=True)
+    walks["walk_seconds"] = walks.distance_m * WALK_SPM
+    return walks[["from_node", "to_node", "walk_seconds"]]
 
 
 def one_transfer(schedule, origin_stops, destination_stops, slack: float, walk: pd.DataFrame, skip_lines=()) -> pd.DataFrame:
-    """Допустимые поездки A -> B ровно с одной пересадкой. Для каждого рейса первого плеча и каждой остановки x
-    после A: пешком до x' (таблица walk), готовность в arr(x) + w + slack, далее лучший по прибытию рейс от x' до B.
-    Возвращает лучший вариант на рейс первого плеча: dep, arr1, dep2, arr, line, line2, via, wait (сверх запаса).
-    skip_lines — направления, которые нельзя использовать на втором плече (обычно прямые A -> B)."""
+    """Допустимые поездки A -> B ровно с одной пересадкой. Для каждого рейса из A перебираем места высадки
+    после A (via). Оттуда идём до площадки второй посадки (to_node) по таблице walk.
+    Готовность к посадке: ready = arr1 + walk_seconds + slack. Все времена и запас заданы в секундах.
+    Сесть можно при dep2 >= ready. На втором плече исключаем первое направление и направления из skip_lines
+    (обычно прямые A -> B). Для каждого рейса первого плеча выбираем самое раннее прибытие в B.
+    Результат хранит рейс trip_id, направления line и line2, площадки via и to_node, времена dep, arr1, dep2, arr.
+    wait = dep2 - ready показывает ожидание после перехода и запаса.
+    """
     events = schedule.ev
-    boarding_rows, alighting_rows = later(schedule, np.flatnonzero(events.stop_id.isin(origin_stops).values & ~events["last"].values))
-    leg1 = pd.DataFrame({"trip_id": events.trip_id.values[boarding_rows], "line": events.line.values[boarding_rows], "dep": events.dep.values[boarding_rows],
-                         "via": events.stop_id.values[alighting_rows], "arr1": events.arr.values[alighting_rows]}).merge(walk, left_on="via", right_on="from_node")
-    leg1["ready"] = leg1.arr1 + leg1.walk_seconds + slack
-    destination_rows, transfer_rows = later(schedule, np.flatnonzero(events.stop_id.isin(destination_stops).values & ~events.line.isin(list(skip_lines)).values), back=True)
-    leg2 = pd.DataFrame({"to_node": events.stop_id.values[transfer_rows], "dep2": events.dep.values[transfer_rows], "arr": events.arr.values[destination_rows], "line2": events.line.values[destination_rows]})
-    leg2 = leg2.sort_values(["to_node", "dep2", "arr"])
-    leg2 = leg2[leg2.arr <= leg2[::-1].groupby("to_node").arr.cummin()[::-1]]            # только недоминируемые рейсы
-    connections = pd.merge_asof(leg1.sort_values("ready"), leg2.sort_values("dep2"), left_on="ready", right_on="dep2",
-                      by="to_node", direction="forward").dropna(subset=["arr"])
-    connections = connections[connections.line != connections.line2].assign(wait=lambda candidates: candidates.dep2 - candidates.ready)
-    connections = connections.sort_values(["arr", "wait"]).drop_duplicates("trip_id").sort_values("dep", ignore_index=True)
-    return connections[["trip_id", "line", "line2", "via", "to_node", "dep", "arr1", "dep2", "arr", "wait"]]
+    can_board = events.stop_id.isin(origin_stops) & ~events["last"]
+    boarding_rows, alighting_rows = later(schedule, np.flatnonzero(can_board))
+    first_leg = pd.DataFrame({
+        "trip_id": events.trip_id.values[boarding_rows], "line": events.line.values[boarding_rows],
+        "dep": events.dep.values[boarding_rows], "via": events.stop_id.values[alighting_rows],
+        "arr1": events.arr.values[alighting_rows],
+    }).merge(walk, left_on="via", right_on="from_node")
+    first_leg["ready"] = first_leg.arr1 + first_leg.walk_seconds + slack
+
+    # Идём от цели назад по рейсу, чтобы найти все места посадки на второе плечо.
+    can_arrive = events.stop_id.isin(destination_stops) & ~events.line.isin(list(skip_lines))
+    destination_rows, transfer_rows = later(schedule, np.flatnonzero(can_arrive), back=True)
+    second_leg = pd.DataFrame({
+        "to_node": events.stop_id.values[transfer_rows], "dep2": events.dep.values[transfer_rows],
+        "arr": events.arr.values[destination_rows], "line2": events.line.values[destination_rows],
+    }).sort_values(["to_node", "dep2", "arr"])
+
+    matches = []
+    for first_line, boarding in first_leg.sort_values("ready").groupby("line"):
+        allowed = second_leg[second_leg.line2 != first_line]
+        # Пропускаем рейс, если более позднее отправление с этой площадки привезёт раньше.
+        best_arrival = allowed.iloc[::-1].groupby("to_node").arr.cummin().iloc[::-1]
+        allowed = allowed[allowed.arr <= best_arrival].sort_values(["dep2", "arr"])
+        # Сесть можно начиная с 'ready', в том числе ровно в этот момент.
+        matches.append(pd.merge_asof(
+            boarding, allowed, by="to_node", left_on="ready", right_on="dep2", direction="forward",
+        ))
+
+    columns = ["trip_id", "line", "line2", "via", "to_node", "dep", "arr1", "dep2", "arr", "wait"]
+    if not matches: return pd.DataFrame(columns=columns)
+    connections = pd.concat(matches, ignore_index=True).dropna(subset=["arr"])
+    connections["wait"] = connections.dep2 - connections.ready
+    best_per_trip = connections.sort_values(["arr", "wait"]).drop_duplicates("trip_id")
+    return best_per_trip.sort_values("dep", ignore_index=True)[columns]
 
 
-# ---------------------------------------------------------------- показатели остановки
 def stop_metrics(schedule, cluster_id: int, window_start: float, window_end: float) -> dict:
-    """S1, S2 для точки c в окне [a, b]. «В одну сторону» = довозят без пересадки до одной и той же точки B.
-    Для каждой цели B поток всех подходящих рейсов объединяется; S1 — среднее по целям ожидание,
-    S2 — средний по целям КПД объединённого потока (1 — равномерно, 0.5 — случайно, меньше — «паровозик»)."""
+    """S1 и S2 для остановочной точки и окна [window_start, window_end).
+    Рейсы идут 'в одну сторону', если довозят без пересадки до одной и той же точки высадки.
+    Для каждой такой цели объединяем отправления всех подходящих рейсов. S1 - среднее ожидание в секундах
+    по целям с отправлением в окне. S2 - среднее по целям, где определена равномерность M2 объединённого потока.
+    При равных интервалах M2 = 1. Для пуассоновского потока ориентир близок к 0.5 на длинном окне.
+    Если рейсы идут 'паровозиком', короткие интервалы сменяются длинными, и M2 снижается.
+    """
     events = schedule.ev
-    boarding_rows, alighting_rows = later(schedule, np.flatnonzero((events.cluster_id.values == cluster_id) & ~events["last"].values))
-    journeys = pd.DataFrame({"trip_id": events.trip_id.values[boarding_rows], "line": events.line.values[boarding_rows], "dep": events.dep.values[boarding_rows], "cluster_id_b": events.cluster_id.values[alighting_rows]})
+    can_board = (events.cluster_id == cluster_id) & ~events["last"]
+    boarding_rows, alighting_rows = later(schedule, np.flatnonzero(can_board))
+    journeys = pd.DataFrame({
+        "trip_id": events.trip_id.values[boarding_rows], "line": events.line.values[boarding_rows],
+        "dep": events.dep.values[boarding_rows], "cluster_id_b": events.cluster_id.values[alighting_rows],
+    })
     journeys = journeys[journeys.cluster_id_b != cluster_id].drop_duplicates(["trip_id", "cluster_id_b"])
-    live = journeys[(journeys.dep >= window_start) & (journeys.dep < window_end)]
-    journeys = journeys[journeys.cluster_id_b.isin(live.cluster_id_b.unique())]
+
+    # Выбираем цели с отправлениями в окне. Для интервалов на границах берём и соседние рейсы.
+    departures_in_window = journeys[(journeys.dep >= window_start) & (journeys.dep < window_end)]
+    journeys = journeys[journeys.cluster_id_b.isin(departures_in_window.cluster_id_b.unique())]
     if journeys.empty:
         return {"S1": np.nan, "S2": np.nan, "S1_one": np.nan, "targets": 0, "lines": 0, "dep_h": 0.0}
+
+    def average_wait(departures):
+        return mean_wait(departures.values, window_start, window_end)
+
     target_metrics = journeys.groupby("cluster_id_b").dep.agg(
-        ew=lambda departures: mean_wait(departures.values, window_start, window_end),
+        ew=average_wait,
         eta=lambda departures: efficiency(departures.values, window_start, window_end),
     )
-    one = journeys.groupby(["cluster_id_b", "line"]).dep.agg(lambda departure_times: mean_wait(departure_times.values, window_start, window_end)).groupby("cluster_id_b").min()
-    return {"S1": target_metrics.ew.mean(), "S2": target_metrics.eta.mean(), "S1_one": one.mean(), "targets": len(target_metrics),
-            "lines": live.line.nunique(), "dep_h": live.trip_id.nunique() / (window_end - window_start) * 3600, "by_target": target_metrics}
-            
+    wait_by_line = journeys.groupby(["cluster_id_b", "line"]).dep.agg(average_wait)
+    # Для S1_one пассажир заранее выбирает одно направление для каждой цели.
+    best_line_wait = wait_by_line.groupby("cluster_id_b").min()
+    return {
+        "S1": target_metrics.ew.mean(), "S2": target_metrics.eta.mean(), "S1_one": best_line_wait.mean(),
+        "targets": len(target_metrics), "lines": departures_in_window.line.nunique(),
+        "dep_h": departures_in_window.trip_id.nunique() / (window_end - window_start) * 3600,
+        "by_target": target_metrics,
+    }

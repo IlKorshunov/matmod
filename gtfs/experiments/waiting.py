@@ -5,33 +5,17 @@ import numpy as np
 import pandas as pd
 from gtfs.analysis import metrics
 from gtfs.analysis import net
-from gtfs.analysis import examples
+from gtfs.boundary_values.examples import synthetic_table
 from gtfs.analysis.passenger_models import compare_arrivals
 
-from gtfs.config import WD, WE, SECONDS_PER_HOUR, AM, WINDOWS, ROUTES, HEADWAY_EXAMPLES, STOPS
-from gtfs.output import INK, BLUE, ORANGE, plt, tex, save
+from gtfs.config import TABLE_DIR, WD, WE, SECONDS_PER_HOUR, AM, WINDOWS, ROUTES, HEADWAY_EXAMPLES, STOPS
+from gtfs.output import INK, BLUE, ORANGE, plt, save_table, save
 from gtfs.schedule import sched, point, ids, ref_stops, route_row
 
 
 # ================================================================ задание 3
-def synthetic_table():
-    rows = []
-    for name, departures, want in examples.ROUTE_CASES:
-        got = examples.route_values(departures)
-        rows.append({"объект": "маршрут", "расписание": name, "ожидали (EW; η; W90)": fmt(want), "получили": fmt(got)})
-    for name, shift, want in examples.STOP_CASES:
-        rows.append({"объект": "остановка", "расписание": "два маршрута по 10 мин, " + name, "ожидали (EW; η; W90)": fmt(want), "получили": fmt(examples.stop_values(shift))})
-    for slack, want in examples.TRANSFER_CASES:
-        rows.append({"объект": "пересадка", "расписание": f"оба по 10 мин, стык через 5 мин, запас {slack} мин (EJ; ожидание; σ)", "ожидали (EW; η; W90)": fmt(want), "получили": fmt(examples.transfer_values(slack))})
-    tex(pd.DataFrame(rows), "t3_synthetic", "lp{7.6cm}ll")
-
-
-def fmt(values):
-    return "; ".join("—" if np.isnan(value) else f"{value:.2f}".rstrip("0").rstrip(".").replace(".", ",") for value in values)
-
-
 def task3():
-    synthetic_table()
+    save_table(synthetic_table(), "t3_synthetic")
     rows, day_rows = [], []
     ref = ref_stops(sched()[0])                                  # опорные остановки фиксируем по будням
     for day, dname in [(WD, "будни"), (WE, "суббота")]:
@@ -47,26 +31,31 @@ def task3():
     wide = route_results.pivot(index=["направление", "окно"], columns="день", values=["рейсов/ч", "EW, мин", "η", "W90, мин"])
     wide = wide.reindex([(line, window_name) for line in ROUTES for window_name in WINDOWS])
     wide.columns = [f"{indicator} ({day_name[:3]})" for indicator, day_name in wide.columns]
-    tex(wide.reset_index(), "t3_routes", "ll" + "r" * 8, digits={column: 3 if column.startswith("η") else 1 for column in wide.columns})
-    tex(pd.DataFrame(day_rows).query("день == 'будни'").drop(columns="день"), "t3_plan", "lp{5.6cm}rrr", digits=3)
+    save_table(wide.reset_index(), "t3_routes")
+    save_table(pd.DataFrame(day_rows).query("день == 'будни'").drop(columns="день"), "t3_plan")
 
     # рисунок: интервалы в течение суток против планового интервала из frequencies.txt
     schedule, _ = sched()
     ref = ref_stops(schedule)
-    fig, axes = plt.subplots(1, 3, figsize=(7.2, 2.1), sharey=False)
+    fig, axes = plt.subplots(1, 3, figsize=(9, 3.2), sharey=False)
     for ax, line in zip(axes, HEADWAY_EXAMPLES):
         events = schedule.at(line, ref[line])
         departures, plan = events.dep.values, schedule.trips.plan.reindex(events.trip_id).values
-        ax.plot(departures[1:] / SECONDS_PER_HOUR, np.diff(departures) / 60, color=BLUE, lw=1.2, drawstyle="steps-pre", label="интервал по расписанию")
-        ax.plot(departures[1:] / SECONDS_PER_HOUR, plan[1:] / 60, color=ORANGE, lw=1.2, ls="--", label="план (frequencies.txt)")
+        ax.plot(departures[1:] / SECONDS_PER_HOUR, np.diff(departures) / 60, color=BLUE, lw=1.2, drawstyle="steps-pre", label="Разница между соседними отправлениями")
+        ax.plot(departures[1:] / SECONDS_PER_HOUR, plan[1:] / 60, color=ORANGE, lw=1.2, ls="--", label="Интервал, записанный в frequencies.txt")
         for window_start, window_end in WINDOWS.values():
             ax.axvspan(window_start / SECONDS_PER_HOUR, window_end / SECONDS_PER_HOUR, color="#f0efec", zorder=0)
-        ax.set_title(line.split("/")[0], fontsize=8, color=INK, loc="left")
+        stop_name = schedule.stops.at[ref[line], "name"].title().replace('Ст. Метро ', 'м. ')
+        ax.set_title(f"{line} · {stop_name}", fontsize=8, color=INK, wrap=True)
+        if not np.isfinite(plan[1:]).any(): ax.text(.04,.04,"Плановый интервал не задан", transform=ax.transAxes, fontsize=8, backgroundcolor="white")
         ax.set_xlabel("время суток, ч")
         ax.set_xlim(5, 25), ax.set_xticks([6, 12, 18, 24])
         ax.set_ylim(0, None)
     axes[0].set_ylabel("интервал, мин")
-    fig.legend(*axes[0].get_legend_handles_labels(), loc="upper center", ncol=2, fontsize=7, bbox_to_anchor=(0.5, 1.08))
+    fig.subplots_adjust(top=.74, bottom=.22, wspace=.34)
+    fig.suptitle("Сколько минут проходит между рейсами автобуса", fontweight="bold", fontsize=13)
+    fig.legend(*axes[0].get_legend_handles_labels(), loc="upper center", ncol=2, fontsize=8, bbox_to_anchor=(.5,.92))
+    fig.text(.07,.01,"Серый фон — окна исследования, 07:00–10:00 и 12:00–15:00. Чем выше линия, тем дольше перерыв между рейсами.",fontsize=8)
     save(fig, "f3_headways")
     arrival_model_table(schedule, ref)
 
@@ -86,36 +75,49 @@ def arrival_model_table(schedule, reference):
             "M3 смесь, мин": profile.mixed_w90 / 60,
             "η": profile.eta,
         })
-    tex(pd.DataFrame(rows), "t3_arrival_models", "lrrrrrr", digits=2)
+    save_table(pd.DataFrame(rows), "t3_arrival_models")
 
 
 # ================================================================ задание 4
 def task4():
     schedule, clusters = sched()
     rows = []
+    sensitivity = []
     for district, name in STOPS:
         cluster_id = point(schedule, clusters, district, name)
         for wname, (window_start, window_end) in WINDOWS.items():
             summary = net.stop_metrics(schedule, cluster_id, window_start, window_end)
-            rows.append({"точка": name.title()[:34], "район": district[:5] + ".", "окно": wname[:4], "направлений": summary["lines"], "целей": summary["targets"],
+            if summary["targets"] and (window_start, window_end) == AM:
+                targets = summary["by_target"]
+                metro = clusters.name.reindex(targets.index).str.contains("СТ. МЕТРО", regex=False, na=False)
+                weights = 1 + metro.astype(int)
+                regularity = targets.eta.dropna()
+                sensitivity.append({"Остановка отправления": name.title(), "Прямых целей": len(targets),
+                                    "Целей у метро": int(metro.sum()), "S1 равные веса, мин": summary["S1"] / 60,
+                                    "S1 двойной вес метро, мин": np.average(targets.ew, weights=weights) / 60,
+                                    "S2 равные веса": summary["S2"],
+                                    "S2 двойной вес метро": np.average(regularity, weights=weights.loc[regularity.index]) if len(regularity) else np.nan})
+            rows.append({"точка": name.title(), "район": district, "окно": wname, "направлений": summary["lines"], "целей": summary["targets"],
                          "отпр./ч": summary["dep_h"], "S1, мин": summary["S1"] / 60, "без объед., мин": summary["S1_one"] / 60, "S2": summary["S2"]})
+    pd.DataFrame(sensitivity).to_csv(TABLE_DIR / "t4_weights.csv", index=False)
     stop_results = pd.DataFrame(rows)
-    tex(stop_results, "t4_stops", "p{5.2cm}llrrrrrr", digits={"отпр./ч": 0, "S1, мин": 1, "без объед., мин": 1, "S2": 2})
+    save_table(stop_results, "t4_stops")
 
     # рисунок: слева «гантели» S1 без объединения -> с объединением (утро), справа — «паровозик» на одной остановке
-    am = stop_results[stop_results.окно == "утро"].iloc[::-1]
-    fig, (ax, bx) = plt.subplots(1, 2, figsize=(7.2, 3.0), gridspec_kw={"width_ratios": [1.15, 1], "wspace": 0.28})
+    am = stop_results[stop_results.окно.str.startswith("утро")].iloc[::-1]
+    fig, (ax, bx) = plt.subplots(1, 2, figsize=(10.4, 3.9), gridspec_kw={"width_ratios": [1, 1], "wspace": 0.38})
     positions = np.arange(len(am))
     ax.hlines(positions, am["S1, мин"], am["без объед., мин"], color="#b9b8b2", lw=2, zorder=1)
-    ax.scatter(am["без объед., мин"], positions, color=ORANGE, s=22, zorder=2, label="лучший одиночный маршрут")
-    ax.scatter(am["S1, мин"], positions, color=BLUE, s=22, zorder=2, label="S1: все попутные вместе")
-    for yi, (s1, s2) in enumerate(zip(am["без объед., мин"], am["S2"])):
-        ax.text(s1 + 0.35, yi, f"S2 = {s2:.2f}".replace(".", ","), va="center", fontsize=7, color=INK)
-    ax.set_yticks(positions, [f"{stop_name[:26]} ({district_name})" for stop_name, district_name in zip(am.точка, am.район)], fontsize=7, color=INK)
-    ax.set_xlabel("среднее ожидание до цели, мин (утро 07–10)")
-    ax.set_xlim(0, am["без объед., мин"].max() + 5)
+    ax.scatter(am["без объед., мин"], positions, color=ORANGE, s=22, zorder=2, label="Ждать один лучший маршрут к каждой цели")
+    ax.scatter(am["S1, мин"], positions, color=BLUE, s=22, zorder=2, label="Сесть в первый подходящий (S1)")
+    labels = am.точка.str.replace('Ст. Метро "', '', regex=False).str.rstrip('"')
+    labels = labels.str.replace("Ул. Веры Слуцкой, Угол Пролетарской Ул.", "Ул. Веры Слуцкой", regex=False)
+    labels = labels.str.replace("Металлострой, Петрозаводское Шоссе, Угол Центральной Ул.", "Металлострой, Центральная ул.", regex=False)
+    ax.set_yticks(positions, labels, fontsize=8)
+    ax.set_xlabel("Среднее ожидание посадки, мин")
+    ax.set_xlim(left=0)
     ax.grid(axis="y", visible=False)
-    ax.legend(loc="lower left", bbox_to_anchor=(-0.02, 1.0), ncol=2, fontsize=7, handletextpad=0.2, columnspacing=1)
+    ax.legend(loc="upper left", bbox_to_anchor=(0, -.17), fontsize=8)
     cluster_id = point(schedule, clusters, "Колпинский", "МЕТАЛЛОСТРОЙ, ПЕТРОЗАВОДСКОЕ ШОССЕ, УГОЛ ЦЕНТРАЛЬНОЙ УЛ.")
     by = net.stop_metrics(schedule, cluster_id, *AM)["by_target"]
     target = by[by.eta == by.eta.min()].index[0]
@@ -126,8 +128,15 @@ def task4():
         bx.vlines(journeys.dep[journeys.line == line] / SECONDS_PER_HOUR, line_index - 0.32, line_index + 0.32, color=BLUE, lw=1.4)
     bx.vlines(journeys.dep / SECONDS_PER_HOUR, len(order) - 0.32, len(order) + 0.32, color=INK, lw=1.0)
     bx.set_yticks(range(len(order) + 1), [line_name.split("/")[0] for line_name in order] + ["все вместе"], fontsize=7, color=INK)
-    bx.set_xlabel("время отправления, ч")
-    bx.set_title(f"Металлострой → {clusters.name[target].title().strip()[:24]}: η = {by.eta.min():.2f}".replace(".", ","), fontsize=8, color=INK, loc="left")
+    bx.set_xticks([7, 7.5, 8, 8.5], ["07:00", "07:30", "08:00", "08:30"])
+    bx.set_xlabel("Время отправления из Металлостроя")
+    destination = clusters.name[target].split(", ")[-1].capitalize()
+    bx.set_title(f"Металлострой: Центральная ул. → {destination}", fontsize=9, loc="left")
+    ax.set_title("Десять точек посадки · 07:00–10:00", fontsize=9, loc="left")
+    fig.subplots_adjust(left=.18, right=.97, top=.79, bottom=.32)
+    fig.suptitle("Сколько ждать транспорт до нужной остановки", fontsize=13, fontweight="bold")
+    bx.text(0,-.28,"Штрих — рейс до этой остановки. Строка «все вместе»\nобъединяет отправления всех показанных направлений.",
+            transform=bx.transAxes, fontsize=8, va="top")
     print(f"рисунок f4: {len(journeys)} рейсов {journeys.line.nunique()} направлений с 7:00 до 8:30 до цели «{clusters.name[target]}»")
     bx.grid(axis="y", visible=False)
     save(fig, "f4_stops")
